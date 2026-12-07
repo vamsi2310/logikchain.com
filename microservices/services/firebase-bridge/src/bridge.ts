@@ -1,3 +1,5 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import * as admin from 'firebase-admin';
 import { getFirebaseAdmin, logger } from '@logikchain/common';
 
@@ -6,13 +8,14 @@ export interface OutboxEventPayload {
   service: string;
   aggregateType: string;
   aggregateId: string;
-  operation: 'CREATE' | 'UPDATE' | 'DELETE';
+  operation: 'CREATE' | 'UPDATE' | 'DELETE' | 'INSERT' | 'UPSERT';
   payload: any;
   firestoreCollection: string;
   createdAt?: string;
 }
 
 export interface BridgeStats {
+  mode: 'local-no-firebase' | 'firebase';
   totalOutboxProcessed: number;
   totalOutboxSucceeded: number;
   totalOutboxFailed: number;
@@ -25,24 +28,42 @@ export class FirebaseBridge {
   private firestore: any;
   private storage: any;
   private defaultBucket: string;
-  private stats: BridgeStats = {
-    totalOutboxProcessed: 0,
-    totalOutboxSucceeded: 0,
-    totalOutboxFailed: 0,
-    lastSyncAt: null,
-    storageUrlsGenerated: 0,
-    inboundEventsDispatched: 0,
-  };
+  private localMode: boolean;
+  private localSinkPath: string;
+  private stats: BridgeStats;
 
   constructor() {
+    this.localMode =
+      process.env.LOCAL_NO_FIREBASE === 'true' ||
+      process.env.DISABLE_FIREBASE === 'true';
+    this.defaultBucket = process.env.FIREBASE_STORAGE_BUCKET || 'logikchain-com.firebasestorage.app';
+    this.localSinkPath =
+      process.env.LOCAL_OUTBOX_LOG_PATH ||
+      path.resolve(process.cwd(), '.local-data', 'bridge-outbox.jsonl');
+
+    this.stats = {
+      mode: this.localMode ? 'local-no-firebase' : 'firebase',
+      totalOutboxProcessed: 0,
+      totalOutboxSucceeded: 0,
+      totalOutboxFailed: 0,
+      lastSyncAt: null,
+      storageUrlsGenerated: 0,
+      inboundEventsDispatched: 0,
+    };
+
+    if (this.localMode) {
+      fs.mkdirSync(path.dirname(this.localSinkPath), { recursive: true });
+      logger.info({ localSinkPath: this.localSinkPath }, 'Bridge running in LOCAL_NO_FIREBASE mode (no Firestore/GCS required)');
+      return;
+    }
+
     const adminApp = getFirebaseAdmin();
     this.firestore = adminApp.firestore();
     this.storage = adminApp.storage();
-    this.defaultBucket = process.env.FIREBASE_STORAGE_BUCKET || 'logikchain-dev.appspot.com';
   }
 
   /**
-   * Process a batch of outbox events streamed from Rust or TypeScript microservices
+   * Process a batch of outbox events streamed from Rust or local microservices
    */
   public async processOutboxBatch(events: OutboxEventPayload[]): Promise<{
     syncedIds: string[];
@@ -50,6 +71,19 @@ export class FirebaseBridge {
   }> {
     if (!events || events.length === 0) {
       return { syncedIds: [], failedIds: [] };
+    }
+
+    if (this.localMode) {
+      const syncedIds: string[] = [];
+      const lines = events.map((event) => {
+        syncedIds.push(event.id);
+        return JSON.stringify({ ...event, _syncedAt: new Date().toISOString() });
+      });
+      fs.appendFileSync(this.localSinkPath, `${lines.join('\n')}\n`, 'utf8');
+      this.stats.totalOutboxProcessed += events.length;
+      this.stats.totalOutboxSucceeded += syncedIds.length;
+      this.stats.lastSyncAt = new Date().toISOString();
+      return { syncedIds, failedIds: [] };
     }
 
     const syncedIds: string[] = [];
@@ -98,7 +132,7 @@ export class FirebaseBridge {
   }
 
   /**
-   * Generates a signed upload URL for Cloud Storage
+   * Generates a signed upload URL (or local mock upload URL in LOCAL_NO_FIREBASE mode)
    */
   public async generateSignedUploadUrl(options: {
     filePath: string;
@@ -106,10 +140,18 @@ export class FirebaseBridge {
     bucketName?: string;
     expiresInMinutes?: number;
   }): Promise<{ uploadUrl: string; storagePath: string; expiresAt: string }> {
+    const expiresAt = new Date(Date.now() + (options.expiresInMinutes || 15) * 60 * 1000);
+    if (this.localMode) {
+      this.stats.storageUrlsGenerated += 1;
+      return {
+        uploadUrl: `http://localhost:${process.env.PORT || 4050}/local-storage/${encodeURIComponent(options.filePath)}`,
+        storagePath: `local://${options.filePath}`,
+        expiresAt: expiresAt.toISOString(),
+      };
+    }
+
     const bucket = this.storage.bucket(options.bucketName || this.defaultBucket);
     const file = bucket.file(options.filePath);
-    const expiresAt = new Date(Date.now() + (options.expiresInMinutes || 15) * 60 * 1000);
-
     const [uploadUrl] = await file.getSignedUrl({
       version: 'v4',
       action: 'write',
@@ -118,7 +160,6 @@ export class FirebaseBridge {
     });
 
     this.stats.storageUrlsGenerated += 1;
-
     return {
       uploadUrl,
       storagePath: `gs://${bucket.name}/${options.filePath}`,
@@ -127,17 +168,24 @@ export class FirebaseBridge {
   }
 
   /**
-   * Generates a signed download URL for Cloud Storage
+   * Generates a signed download URL (or local mock URL in LOCAL_NO_FIREBASE mode)
    */
   public async generateSignedDownloadUrl(options: {
     filePath: string;
     bucketName?: string;
     expiresInMinutes?: number;
   }): Promise<{ downloadUrl: string; expiresAt: string }> {
+    const expiresAt = new Date(Date.now() + (options.expiresInMinutes || 60) * 60 * 1000);
+    if (this.localMode) {
+      this.stats.storageUrlsGenerated += 1;
+      return {
+        downloadUrl: `http://localhost:${process.env.PORT || 4050}/local-storage/${encodeURIComponent(options.filePath)}`,
+        expiresAt: expiresAt.toISOString(),
+      };
+    }
+
     const bucket = this.storage.bucket(options.bucketName || this.defaultBucket);
     const file = bucket.file(options.filePath);
-    const expiresAt = new Date(Date.now() + (options.expiresInMinutes || 60) * 60 * 1000);
-
     const [downloadUrl] = await file.getSignedUrl({
       version: 'v4',
       action: 'read',
@@ -145,7 +193,6 @@ export class FirebaseBridge {
     });
 
     this.stats.storageUrlsGenerated += 1;
-
     return {
       downloadUrl,
       expiresAt: expiresAt.toISOString(),
@@ -153,13 +200,18 @@ export class FirebaseBridge {
   }
 
   /**
-   * Sets up a real-time listener on Firestore to forward mutations to an internal microservice
+   * Sets up a real-time listener on Firestore (skipped in LOCAL_NO_FIREBASE mode)
    */
   public setupInboundListener(
     collection: string,
     targetServiceUrl: string,
     onMutateFilter?: (docData: any) => boolean
   ): () => void {
+    if (this.localMode) {
+      logger.info({ collection }, 'Skipping Firestore inbound listener in LOCAL_NO_FIREBASE mode');
+      return () => undefined;
+    }
+
     logger.info({ collection, targetServiceUrl }, 'Initializing Firestore inbound snapshot listener');
 
     const unsubscribe = this.firestore.collection(collection).onSnapshot(
@@ -172,7 +224,6 @@ export class FirebaseBridge {
             }
 
             try {
-              // Dispatch to target microservice internal webhook
               const response = await fetch(`${targetServiceUrl}/internal/sync-inbound`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -214,4 +265,3 @@ export class FirebaseBridge {
     return { ...this.stats };
   }
 }
-

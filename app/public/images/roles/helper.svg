@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" fill="none">
+  <defs>
+    <linearGradient id="bgH" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#EDE9FE"/>
+      <stop offset="100%" stop-color="#F8F5FF"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#bgH)"/>
+  <circle cx="515" cy="92" r="46" fill="#DDD6FE" fill-opacity="0.7"/>
+  <!-- Desk -->
+  <rect x="40" y="250" width="560" height="110" rx="12" fill="#FFFFFF" stroke="#DDD6FE" stroke-width="3"/>
+  <!-- Helper person -->
+  <path d="M250 156 Q315 144 380 156 L396 250 L234 250 Z" fill="#6D28D9"/>
+  <circle cx="315" cy="112" r="28" fill="#C68652"/>
+  <path d="M287 108 Q315 76 343 108 Q338 86 315 86 Q292 86 287 108 Z" fill="#1F2937"/>
+  <!-- Headset arc + mic -->
+  <path d="M284 112 A31 31 0 0 1 346 112" stroke="#1E1B4B" stroke-width="5" stroke-linecap="round"/>
+  <rect x="278" y="104" width="10" height="22" rx="4" fill="#1E1B4B"/>
+  <rect x="342" y="104" width="10" height="22" rx="4" fill="#1E1B4B"/>
+  <path d="M346 122 Q342 134 326 134" stroke="#1E1B4B" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="310" cy="112" r="2.5" fill="#141A16"/>
+  <circle cx="322" cy="112" r="2.5" fill="#141A16"/>
+  <path d="M310 122 Q316 127 322 122" stroke="#7C2D12" stroke-width="2.5" stroke-linecap="round"/>
+  <!-- Shield check + phone help card -->
+  <rect x="430" y="148" width="132" height="102" rx="12" fill="#ECFDF3" stroke="#16A34A" stroke-width="2.5"/>
+  <circle cx="496" cy="186" r="20" fill="#16A34A"/>
+  <path d="M487 186 L493 192 L506 179" stroke="#FFFFFF" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="454" y="218" width="84" height="12" rx="6" fill="#BBF7D0"/>
+  <!-- Village map & check on left -->
+  <rect x="78" y="158" width="128" height="92" rx="12" fill="#F5F3FF" stroke="#A78BFA" stroke-width="2.5"/>
+  <circle cx="118" cy="202" r="14" fill="#6D28D9"/>
+  <circle cx="166" cy="188" r="10" fill="#16A34A"/>
+  <path d="M118 202 Q142 184 166 188" stroke="#6D28D9" stroke-width="3" stroke-dasharray="5 5"/>
+</svg>

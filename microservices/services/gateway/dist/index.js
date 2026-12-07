@@ -1,15 +1,59 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = __importDefault(require("express"));
+const fs = __importStar(require("node:fs"));
+const path = __importStar(require("node:path"));
 const helmet_1 = __importDefault(require("helmet"));
 const cors_1 = __importDefault(require("cors"));
 const express_rate_limit_1 = require("express-rate-limit");
 const http_proxy_middleware_1 = require("http-proxy-middleware");
 const dotenv_1 = __importDefault(require("dotenv"));
 const common_1 = require("@logikchain/common");
+for (const candidate of [
+    path.resolve(process.cwd(), '.env.development'),
+    path.resolve(process.cwd(), '../../.env.development'),
+]) {
+    if (fs.existsSync(candidate)) {
+        dotenv_1.default.config({ path: candidate });
+        break;
+    }
+}
 dotenv_1.default.config();
 const app = (0, express_1.default)();
 app.use((0, helmet_1.default)());
@@ -54,8 +98,10 @@ function supplierProxyMiddleware(req, res, next) {
     const supplierContext = req.headers['x-supplier-context'];
     const path = req.originalUrl || req.url;
     if (userRole === 'support') {
-        // Financial Exclusion Guardrail: strictly block payouts and banking mutations
-        if ((path.includes('/payouts') || path.includes('/banking')) &&
+        // Financial Exclusion Guardrail: strictly block payouts and banking mutations (except manual UTR verification audit)
+        const isManualVerify = path.includes(':verify-manual');
+        if (!isManualVerify &&
+            (path.includes('/payouts') || path.includes('/payout-requests') || path.includes('/beneficiaries') || path.includes('/banking')) &&
             ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
             return res.status(403).json({
                 error: {
@@ -227,12 +273,12 @@ const SERVICE_TARGETS = {
     governance: process.env.GOVERNANCE_SERVICE_URL || 'http://localhost:4011',
     socialConnect: process.env.SOCIAL_CONNECT_SERVICE_URL || 'http://localhost:4012',
 };
-// Helper to construct microservice proxy
-function proxyFor(targetUrl, pathPrefix) {
+// Helper to construct microservice proxy (preserves full /v1/... path expected by Rust Axum services)
+function proxyFor(targetUrl, _pathPrefix) {
     return (0, http_proxy_middleware_1.createProxyMiddleware)({
         target: targetUrl,
         changeOrigin: true,
-        pathRewrite: { [`^${pathPrefix}`]: '' },
+        pathRewrite: (_path, req) => (req.originalUrl || req.url).replace(/^\/api(?=\/v1\/)/, ''),
         on: {
             proxyReq: (proxyReq, req) => {
                 if (req.clientContext) {
@@ -261,47 +307,111 @@ function proxyFor(targetUrl, pathPrefix) {
         },
     });
 }
+// Trigger manual outbox sync on a specific downstream microservice
+app.post('/health/services/:id/sync', async (req, res) => {
+    const id = req.params.id;
+    const target = SERVICE_TARGETS[id];
+    if (!target) {
+        return res.status(404).json({ error: { code: 'NOT_FOUND', message: `Unknown service '${req.params.id}'` } });
+    }
+    try {
+        const resp = await fetch(`${target}/sync/trigger`, { method: 'POST' });
+        const data = await resp.json();
+        return res.status(resp.status).json({ service: id, ...data });
+    }
+    catch {
+        return res.status(502).json({ error: { code: 'BAD_GATEWAY', message: `Could not trigger sync on ${id}` } });
+    }
+});
 // Public or Webhook routes (no Auth required)
 app.use('/api/v1/payments/webhook', proxyFor(SERVICE_TARGETS.payments, '/api/v1/payments'));
+app.use('/v1/webhooks/gateway', proxyFor(SERVICE_TARGETS.payments, '/v1'));
+app.use('/v1/webhooks/payout-settlement', proxyFor(SERVICE_TARGETS.payouts, '/v1'));
 app.use('/api/v1/social/webhook', proxyFor(SERVICE_TARGETS.socialConnect, '/api/v1/social'));
 app.use('/api/v1/config/catalog', proxyFor(SERVICE_TARGETS.config, '/api/v1/config'));
 app.use('/v1/config/catalog', proxyFor(SERVICE_TARGETS.config, '/v1/config'));
+app.use('/v1/config/hierarchy', proxyFor(SERVICE_TARGETS.config, '/v1/config'));
 app.use('/v1/auth', [common_1.appCheckMiddleware], proxyFor(SERVICE_TARGETS.identity, '/v1'));
 app.use('/api/v1/auth', [common_1.appCheckMiddleware], proxyFor(SERVICE_TARGETS.identity, '/api/v1'));
 // Protected Routes: Require App Check (Web/Android/iOS) + Firebase Auth + Support Proxy Check
 const protectedMiddlewares = [common_1.appCheckMiddleware, (0, common_1.authMiddleware)(), supplierProxyMiddleware];
+// Identity Service (:4001)
 app.use('/api/v1/identity', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/api/v1/identity'));
 app.use('/v1/users', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
 app.use('/v1/buyers', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
 app.use('/v1/suppliers', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
+app.use('/v1/merchants', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
 app.use('/v1/devices', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
-app.use('/v1/config', protectedMiddlewares, proxyFor(SERVICE_TARGETS.config, '/v1'));
-app.use('/v1/gigs', protectedMiddlewares, proxyFor(SERVICE_TARGETS.gigs, '/v1'));
-app.use('/v1/routes', protectedMiddlewares, proxyFor(SERVICE_TARGETS.gigs, '/v1'));
-app.use('/v1/pamphlets', protectedMiddlewares, proxyFor(SERVICE_TARGETS.pamphlet, '/v1'));
-app.use('/api/v1/routes', protectedMiddlewares, proxyFor(SERVICE_TARGETS.gigs, '/api/v1'));
-app.use('/api/v1/pamphlets', protectedMiddlewares, proxyFor(SERVICE_TARGETS.pamphlet, '/api/v1'));
+app.use('/v1/me', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
+// Orders Service (:4002)
 app.use('/api/v1/orders', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/api/v1/orders'));
 app.use('/v1/orders', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/v1'));
+app.use('/api/v1/merchant-orders', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/api/v1/merchant-orders'));
+app.use('/v1/merchant-orders', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/v1'));
+// Gigs Service (:4003)
 app.use('/api/v1/gigs', protectedMiddlewares, proxyFor(SERVICE_TARGETS.gigs, '/api/v1/gigs'));
+app.use('/v1/gigs', protectedMiddlewares, proxyFor(SERVICE_TARGETS.gigs, '/v1'));
+app.use('/api/v1/routes', protectedMiddlewares, proxyFor(SERVICE_TARGETS.gigs, '/api/v1'));
+app.use('/v1/routes', protectedMiddlewares, proxyFor(SERVICE_TARGETS.gigs, '/v1'));
+// Pamphlet & Inventory Service (:4004)
+app.use('/api/v1/pamphlets', protectedMiddlewares, proxyFor(SERVICE_TARGETS.pamphlet, '/api/v1'));
+app.use('/v1/pamphlets', protectedMiddlewares, proxyFor(SERVICE_TARGETS.pamphlet, '/v1'));
 app.use('/api/v1/pamphlet', protectedMiddlewares, proxyFor(SERVICE_TARGETS.pamphlet, '/api/v1/pamphlet'));
+app.use('/api/v1/products', protectedMiddlewares, proxyFor(SERVICE_TARGETS.pamphlet, '/api/v1'));
+app.use('/v1/products', protectedMiddlewares, proxyFor(SERVICE_TARGETS.pamphlet, '/v1'));
+// Payments Service (:4005)
 app.use('/api/v1/payments', protectedMiddlewares, proxyFor(SERVICE_TARGETS.payments, '/api/v1/payments'));
 app.use('/v1/payments', protectedMiddlewares, proxyFor(SERVICE_TARGETS.payments, '/v1'));
+app.use('/api/v1/payment-intents', protectedMiddlewares, proxyFor(SERVICE_TARGETS.payments, '/api/v1'));
+app.use('/v1/payment-intents', protectedMiddlewares, proxyFor(SERVICE_TARGETS.payments, '/v1'));
+// Payouts Service (:4006)
 app.use('/api/v1/payouts', protectedMiddlewares, proxyFor(SERVICE_TARGETS.payouts, '/api/v1/payouts'));
 app.use('/v1/payouts', protectedMiddlewares, proxyFor(SERVICE_TARGETS.payouts, '/v1'));
+app.use('/v1/payout-requests', protectedMiddlewares, proxyFor(SERVICE_TARGETS.payouts, '/v1'));
+app.use('/v1/beneficiaries', protectedMiddlewares, proxyFor(SERVICE_TARGETS.payouts, '/v1'));
+// Cash Custody Service (:4007)
 app.use('/api/v1/cash', protectedMiddlewares, proxyFor(SERVICE_TARGETS.cash, '/api/v1/cash'));
 app.use('/v1/cash', protectedMiddlewares, proxyFor(SERVICE_TARGETS.cash, '/v1'));
+app.use('/v1/cash-settlements', protectedMiddlewares, proxyFor(SERVICE_TARGETS.cash, '/v1'));
+app.use('/v1/cash-discrepancies', protectedMiddlewares, proxyFor(SERVICE_TARGETS.cash, '/v1'));
+app.use('/v1/handover-codes\\:resend', protectedMiddlewares, proxyFor(SERVICE_TARGETS.cash, '/v1'));
+app.use('/v1/verification-code-batches', protectedMiddlewares, proxyFor(SERVICE_TARGETS.cash, '/v1'));
+app.use('/v1/verification-fallbacks', protectedMiddlewares, proxyFor(SERVICE_TARGETS.cash, '/v1'));
+// Credit Service (:4008)
 app.use('/api/v1/credit', protectedMiddlewares, proxyFor(SERVICE_TARGETS.credit, '/api/v1/credit'));
 app.use('/v1/credit', protectedMiddlewares, proxyFor(SERVICE_TARGETS.credit, '/v1'));
+app.use('/v1/credit-profiles', protectedMiddlewares, proxyFor(SERVICE_TARGETS.credit, '/v1'));
+app.use('/v1/credit-increase-requests', protectedMiddlewares, proxyFor(SERVICE_TARGETS.credit, '/v1'));
+app.use('/v1/credit-repayments', protectedMiddlewares, proxyFor(SERVICE_TARGETS.credit, '/v1'));
+// Finance Service (:4009)
 app.use('/api/v1/finance', protectedMiddlewares, proxyFor(SERVICE_TARGETS.finance, '/api/v1/finance'));
 app.use('/v1/finance', protectedMiddlewares, proxyFor(SERVICE_TARGETS.finance, '/v1/finance'));
+app.use('/v1/reports', protectedMiddlewares, proxyFor(SERVICE_TARGETS.finance, '/v1'));
+app.use('/v1/reconciliation-runs', protectedMiddlewares, proxyFor(SERVICE_TARGETS.finance, '/v1'));
+app.use('/v1/reconciliation-exceptions', protectedMiddlewares, proxyFor(SERVICE_TARGETS.finance, '/v1'));
+app.use('/v1/accounting-periods', protectedMiddlewares, proxyFor(SERVICE_TARGETS.finance, '/v1'));
+app.use('/v1/tax-profiles', protectedMiddlewares, proxyFor(SERVICE_TARGETS.finance, '/v1'));
+app.use('/v1/tds-configurations', protectedMiddlewares, proxyFor(SERVICE_TARGETS.finance, '/v1'));
+app.use('/v1/tds', protectedMiddlewares, proxyFor(SERVICE_TARGETS.finance, '/v1'));
+app.use('/v1/credit-notes', protectedMiddlewares, proxyFor(SERVICE_TARGETS.finance, '/v1'));
+// Config Service (:4010)
+app.use('/v1/config', protectedMiddlewares, proxyFor(SERVICE_TARGETS.config, '/v1'));
 app.use('/api/v1/config', protectedMiddlewares, proxyFor(SERVICE_TARGETS.config, '/api/v1/config'));
+app.use('/v1/entitlements', protectedMiddlewares, proxyFor(SERVICE_TARGETS.config, '/v1'));
+app.use('/v1/subscriptions', protectedMiddlewares, proxyFor(SERVICE_TARGETS.config, '/v1'));
+app.use('/api/v1/subscriptions', protectedMiddlewares, proxyFor(SERVICE_TARGETS.config, '/api/v1'));
+// Governance Service (:4011)
 app.use('/api/v1/governance', protectedMiddlewares, proxyFor(SERVICE_TARGETS.governance, '/api/v1/governance'));
 app.use('/v1/governance', protectedMiddlewares, proxyFor(SERVICE_TARGETS.governance, '/v1/governance'));
+app.use('/v1/ops', protectedMiddlewares, proxyFor(SERVICE_TARGETS.governance, '/v1'));
+// Social Connect Service (:4012)
 app.use('/api/v1/social', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/api/v1/social'));
+app.use('/v1/social', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/v1'));
 app.use('/api/v1/interaction', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/api/v1/interaction'));
 app.use('/api/v1/notifications', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/api/v1/notifications'));
+app.use('/v1/notifications', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/v1'));
 app.use('/api/v1/preferences', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/api/v1/preferences'));
+app.use('/v1/preferences', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/v1'));
 // Fallback 404
 app.use('*', (req, res) => {
     res.status(404).json({ error: { code: 'NOT_FOUND', message: `Route not found on API Gateway: ${req.originalUrl}` } });

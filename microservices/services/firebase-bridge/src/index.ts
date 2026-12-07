@@ -1,8 +1,19 @@
 import express, { Request, Response } from 'express';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import dotenv from 'dotenv';
 import { logger } from '@logikchain/common';
 import { FirebaseBridge } from './bridge';
 
+for (const candidate of [
+  path.resolve(process.cwd(), '.env.development'),
+  path.resolve(process.cwd(), '../../.env.development'),
+]) {
+  if (fs.existsSync(candidate)) {
+    dotenv.config({ path: candidate });
+    break;
+  }
+}
 dotenv.config();
 
 const app = express();

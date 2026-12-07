@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" fill="none">
+  <defs>
+    <linearGradient id="bgS" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#CCFBF1"/>
+      <stop offset="100%" stop-color="#F0FDFA"/>
+    </linearGradient>
+    <linearGradient id="roofS" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0F766E"/>
+      <stop offset="100%" stop-color="#115E59"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#bgS)"/>
+  <!-- Warehouse bays -->
+  <path d="M40 96 L320 34 L600 96 V298 H40 V96 Z" fill="#FFFFFF" stroke="#99F6E4" stroke-width="3"/>
+  <path d="M24 102 L320 26 L616 102 L600 120 L320 48 L40 120 Z" fill="url(#roofS)"/>
+  <rect x="86" y="132" width="164" height="166" rx="8" fill="#F0FDFA" stroke="#5EEAD4" stroke-width="2"/>
+  <rect x="390" y="132" width="164" height="166" rx="8" fill="#F0FDFA" stroke="#5EEAD4" stroke-width="2"/>
+  <!-- Wholesale stacks: cooking oil tins & rice pallets -->
+  <rect x="104" y="218" width="44" height="60" rx="6" fill="#F59E0B"/>
+  <rect x="154" y="218" width="44" height="60" rx="6" fill="#D97706"/>
+  <rect x="128" y="158" width="44" height="58" rx="6" fill="#FBBF24"/>
+  <rect x="406" y="232" width="66" height="50" rx="12" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+  <rect x="476" y="220" width="62" height="62" rx="12" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+  <rect x="434" y="176" width="68" height="48" rx="12" fill="#DCFCE7" stroke="#16A34A" stroke-width="2"/>
+  <!-- Hub floor -->
+  <rect x="0" y="294" width="640" height="66" fill="#99F6E4" fill-opacity="0.5"/>
+  <!-- Hub manager checking manifest -->
+  <rect x="284" y="228" width="70" height="66" rx="8" fill="#134E4A"/>
+  <path d="M268 156 Q318 144 368 156 L378 232 L258 232 Z" fill="#0F766E"/>
+  <circle cx="318" cy="116" r="26" fill="#BA7B4A"/>
+  <path d="M292 110 Q318 82 344 110 Q338 88 318 88 Q298 88 292 110 Z" fill="#1F2937"/>
+  <circle cx="309" cy="116" r="2.5" fill="#141A16"/>
+  <circle cx="327" cy="116" r="2.5" fill="#141A16"/>
+  <path d="M310 126 Q318 132 326 126" stroke="#7C2D12" stroke-width="2.5" stroke-linecap="round"/>
+  <!-- Tablet checklist -->
+  <rect x="282" y="182" width="72" height="50" rx="6" fill="#FFFFFF" stroke="#115E59" stroke-width="2.5"/>
+  <circle cx="304" cy="207" r="10" fill="#16A34A"/>
+  <path d="M300 207 L303 210 L309 204" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="322" y1="201" x2="344" y2="201" stroke="#0F766E" stroke-width="4" stroke-linecap="round"/>
+  <line x1="322" y1="213" x2="340" y2="213" stroke="#99F6E4" stroke-width="4" stroke-linecap="round"/>
+</svg>

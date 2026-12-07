@@ -2,15 +2,16 @@
   "name": "logikchain-root",
   "private": true,
   "scripts": {
-    "test:e2e": "playwright test --config=web/playwright.config.ts",
-    "test:e2e:headed": "playwright test --config=web/playwright.config.ts --headed",
-    "test:status": "playwright test web/tests/e2e/pwa/technical/status-services.spec.ts --config=web/playwright.config.ts",
-    "test:commerce": "playwright test web/tests/e2e/pwa/business/usecases-commerce.spec.ts --config=web/playwright.config.ts",
-    "test:usecases": "playwright test web/tests/e2e/pwa/ --config=web/playwright.config.ts",
-    "test:report": "playwright show-report web/tests/e2e/playwright-report",
+    "test:e2e": "playwright test --config=app/playwright.config.ts",
+    "test:e2e:headed": "playwright test --config=app/playwright.config.ts --headed",
+    "test:status": "playwright test app/tests/e2e/pwa/technical/status-services.spec.ts --config=app/playwright.config.ts",
+    "test:commerce": "playwright test app/tests/e2e/pwa/business/usecases-commerce.spec.ts --config=app/playwright.config.ts",
+    "test:usecases": "playwright test app/tests/e2e/pwa/ --config=app/playwright.config.ts",
+    "test:report": "playwright show-report app/tests/e2e/playwright-report",
     "k8s:build": "npm --prefix microservices run docker:build-all",
     "k8s:deploy": "npm --prefix microservices run k8s:deploy",
-    "k8s:status": "npm --prefix microservices run k8s:status"
+    "k8s:status": "npm --prefix microservices run k8s:status",
+    "services:local": "npm --prefix microservices run start:local"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0"

@@ -8,6 +8,6 @@ export declare function extractClientContext(req: Request): ClientContext;
  */
 export declare function appCheckMiddleware(req: Request, res: Response, next: NextFunction): Promise<void>;
 /**
- * Middleware to verify Firebase Auth ID Token and check role/status
+ * Middleware to verify Firebase Auth ID Token (or local dev/no-Firebase tokens) and check role/status
  */
 export declare function authMiddleware(requiredRoles?: UserRole[]): (req: Request, res: Response, next: NextFunction) => Promise<void>;

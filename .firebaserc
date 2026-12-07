@@ -1,8 +1,6 @@
 {
   "projects": {
-    "dev": "logikchaindevelopment",
-    "test": "logikchain-test",
-    "prod": "logikchain-prod",
-    "default": "logikchaindevelopment"
+    "dev": "logikchain-com",
+    "default": "logikchain-com"
   }
 }

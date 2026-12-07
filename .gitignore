@@ -1,13 +1,13 @@
 # Dependencies and build output
 node_modules/
-web/dist/
+app/dist/
 **/target/
 *.js.map
 
 # Test reports and recordings
-web/tests/e2e/playwright-report/
-web/tests/e2e/test-results/
-web/tests/e2e/recordings/
+app/tests/e2e/playwright-report/
+app/tests/e2e/test-results/
+app/tests/e2e/recordings/
 playwright-report/
 test-results/
 recordings/
@@ -19,12 +19,12 @@ recordings/
 .env.production
 .env.local
 .env.*.local
-web/.env
-web/.env.development
-web/.env.test
-web/.env.production
-web/.env.local
-web/.env.*.local
+app/.env
+app/.env.development
+app/.env.test
+app/.env.production
+app/.env.local
+app/.env.*.local
 
 # Secrets and keys
 **/serviceAccount*.json
@@ -49,6 +49,7 @@ android/build/
 # Runtime PID and temp files
 *.pid
 .db-connector.pid
+microservices/.local-data/
 
 # Bruno local overlays and run output
 microservices/tests/bruno/environments/*.local.bru

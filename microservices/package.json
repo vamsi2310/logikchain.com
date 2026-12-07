@@ -9,6 +9,8 @@
   ],
   "scripts": {
     "build": "npm run build --workspaces",
+    "start:local": "node scripts/start-local.mjs",
+    "start:local:node": "node scripts/start-local.mjs --node-mesh",
     "test": "npm run test --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
     "docker:build-all": "powershell -ExecutionPolicy Bypass -File ../devops/scripts/microservices/build-all.ps1",

@@ -7,45 +7,13 @@
     "rules": "storage.rules"
   },
   "hosting": {
-    "public": "web/dist",
+    "public": "app/dist",
     "ignore": [
       "firebase.json",
       "**/.*",
       "**/node_modules/**"
     ],
     "rewrites": [
-      {
-        "source": "/m",
-        "destination": "/m/index.html"
-      },
-      {
-        "source": "/m/**",
-        "destination": "/m/index.html"
-      },
-      {
-        "source": "/d",
-        "destination": "/d/index.html"
-      },
-      {
-        "source": "/d/**",
-        "destination": "/d/index.html"
-      },
-      {
-        "source": "/s",
-        "destination": "/s/index.html"
-      },
-      {
-        "source": "/s/**",
-        "destination": "/s/index.html"
-      },
-      {
-        "source": "/x",
-        "destination": "/x/index.html"
-      },
-      {
-        "source": "/x/**",
-        "destination": "/x/index.html"
-      },
       {
         "source": "**",
         "destination": "/index.html"

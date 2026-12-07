@@ -2,10 +2,23 @@ import * as admin from 'firebase-admin';
 import type { Request, Response, NextFunction } from 'express';
 import { ClientContext, ClientPlatform, AuthenticatedUser, UserRole } from './types';
 
+function isLocalNoFirebase(): boolean {
+  return (
+    process.env.LOCAL_NO_FIREBASE === 'true' ||
+    process.env.DISABLE_FIREBASE === 'true'
+  );
+}
+
 // Lazily initialize Firebase Admin if not already initialized
 export function getFirebaseAdmin(): admin.app.App {
   if (admin.apps.length === 0) {
-    admin.initializeApp();
+    const projectId =
+      process.env.FIREBASE_PROJECT_ID || process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || 'logikchain-com';
+    const storageBucket = process.env.FIREBASE_STORAGE_BUCKET || 'logikchain-com.firebasestorage.app';
+    admin.initializeApp({
+      projectId,
+      storageBucket,
+    });
   }
   return admin.app();
 }
@@ -37,6 +50,11 @@ export async function appCheckMiddleware(req: Request, res: Response, next: Next
   const appCheckToken = req.header('X-Firebase-AppCheck');
   const context = (req as any).clientContext as ClientContext || extractClientContext(req);
   (req as any).clientContext = context;
+
+  if (isLocalNoFirebase()) {
+    context.appCheckVerified = true;
+    return next();
+  }
 
   // In production, enforce App Check unless explicitly bypassed in dev/test
   const enforceAppCheck = process.env.ENFORCE_APP_CHECK === 'true';
@@ -71,12 +89,40 @@ export async function appCheckMiddleware(req: Request, res: Response, next: Next
 }
 
 /**
- * Middleware to verify Firebase Auth ID Token and check role/status
+ * Middleware to verify Firebase Auth ID Token (or local dev/no-Firebase tokens) and check role/status
  */
 export function authMiddleware(requiredRoles?: UserRole[]) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const authHeader = req.header('Authorization');
+    const localBypass = isLocalNoFirebase();
+
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      if (localBypass) {
+        const uid = req.header('X-User-Uid') || 'usr_8977848501';
+        const role = (req.header('X-User-Role') as UserRole) || 'buyer';
+        if (requiredRoles && requiredRoles.length > 0 && !requiredRoles.includes(role)) {
+          res.status(403).json({
+            error: {
+              code: 'PERMISSION_DENIED',
+              message: `User role '${role}' is not authorized for this resource.`,
+            },
+          });
+          return;
+        }
+        const user: AuthenticatedUser = {
+          uid,
+          email: `${uid}@logikchain.local`,
+          role,
+          status: 'active',
+          claims: { uid, role, status: 'active' },
+        };
+        const context = (req as any).clientContext as ClientContext || extractClientContext(req);
+        context.user = user;
+        (req as any).clientContext = context;
+        (req as any).user = user;
+        return next();
+      }
+
       res.status(401).json({
         error: { code: 'UNAUTHENTICATED', message: 'Missing or malformed Authorization header.' }
       });
@@ -85,11 +131,29 @@ export function authMiddleware(requiredRoles?: UserRole[]) {
 
     const token = authHeader.substring(7);
 
-    // Development & Testing Token Bypass for local integration testing
-    if (process.env.NODE_ENV !== 'production' && token.startsWith('dev-token')) {
-      const parts = token.split(':');
-      const uid = parts[1] || 'dev-user-001';
-      const role = (parts[2] as UserRole) || (req.header('X-User-Role') as UserRole) || 'buyer';
+    // Development, Testing, and Local No-Firebase Token Bypass
+    if ((process.env.NODE_ENV !== 'production' || localBypass) && (token.startsWith('dev-token') || token.startsWith('mock-jwt-token-'))) {
+      let uid = 'dev-user-001';
+      let role: UserRole = (req.header('X-User-Role') as UserRole) || 'buyer';
+
+      if (token.startsWith('dev-token')) {
+        const parts = token.split(':');
+        uid = parts[1] || uid;
+        role = (parts[2] as UserRole) || role;
+      } else if (token.startsWith('mock-jwt-token-')) {
+        uid = token.replace('mock-jwt-token-', '') || uid;
+      }
+
+      if (requiredRoles && requiredRoles.length > 0 && !requiredRoles.includes(role)) {
+        res.status(403).json({
+          error: {
+            code: 'PERMISSION_DENIED',
+            message: `User role '${role}' is not authorized for this resource.`,
+          },
+        });
+        return;
+      }
+
       const user: AuthenticatedUser = {
         uid,
         email: `${uid}@logikchain.dev`,
@@ -102,6 +166,16 @@ export function authMiddleware(requiredRoles?: UserRole[]) {
       (req as any).clientContext = context;
       (req as any).user = user;
       return next();
+    }
+
+    if (localBypass) {
+      res.status(401).json({
+        error: {
+          code: 'INVALID_LOCAL_TOKEN',
+          message: 'LOCAL_NO_FIREBASE mode expects dev-token:<uid>:<role> or mock-jwt-token-<uid>.',
+        },
+      });
+      return;
     }
 
     try {
