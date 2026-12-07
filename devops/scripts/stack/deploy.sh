@@ -63,8 +63,8 @@ fi
 if [[ "$ONLY" =~ hosting && "$SKIP_BUILD" -ne 1 ]]; then
   echo "Building Web App for $ALIAS..."
   "$(dirname "$0")/../web/build.sh" "$ALIAS"
-  if [[ ! -f "web/dist/index.html" ]]; then
-    echo "Error: web/dist/index.html not found after build!" >&2
+  if [[ ! -f "app/dist/index.html" ]]; then
+    echo "Error: app/dist/index.html not found after build!" >&2
     exit 1
   fi
 fi

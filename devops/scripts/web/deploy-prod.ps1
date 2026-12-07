@@ -3,7 +3,7 @@
   Build and Deploy the Web App to PROD (logikchain-prod).
 
 .PARAMETER SkipBuild
-  Skip the build step and deploy the current web/dist directly.
+  Skip the build step and deploy the current app/dist directly.
 
 .PARAMETER Force
   Skip interactive confirmation prompt.

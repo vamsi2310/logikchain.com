@@ -33,9 +33,9 @@ devops/scripts/
 
 | Alias | Firebase Project ID | Web Target / Mode |
 | :--- | :--- | :--- |
-| `dev` | `logikchaindevelopment` | Vite `--mode development` (`web/.env.development`) |
-| `test` | `logikchain-test` | Vite `--mode test` (`web/.env.test`) |
-| `prod` | `logikchain-prod` | Vite `--mode production` (`web/.env.production`) |
+| `dev` | `logikchaindevelopment` | Vite `--mode development` (`app/.env.development`) |
+| `test` | `logikchain-test` | Vite `--mode test` (`app/.env.test`) |
+| `prod` | `logikchain-prod` | Vite `--mode production` (`app/.env.production`) |
 
 ---
 
@@ -69,7 +69,7 @@ Compiles the 5 role entries (buyer `/`, merchant `/m/`, driver `/d/`, supplier `
 ```
 
 ### Deploy Scripts
-Deploys the bundle to Firebase Hosting (`web/dist`), automatically building for the selected environment first:
+Deploys the bundle to Firebase Hosting (`app/dist`), automatically building for the selected environment first:
 
 ```powershell
 # Deploy Web App to DEV

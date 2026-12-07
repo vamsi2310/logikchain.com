@@ -25,7 +25,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-01a",
     name: "UC-01A: Rural Citizen / Consumer Buyer Signup & Phone OTP Login",
-    specFile: "web/tests/e2e/pwa/business/usecases-identity-business.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-identity-business.spec.ts",
     category: "business",
     testFilter: "UC-01A:",
     tier: "Tier 1: Identity",
@@ -41,7 +41,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-01b",
     name: "UC-01B: Kirana Merchant Registration & Fullscreen Corridor Ingress",
-    specFile: "web/tests/e2e/pwa/business/usecases-identity-business.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-identity-business.spec.ts",
     category: "business",
     testFilter: "UC-01B:",
     tier: "Tier 1: Identity",
@@ -57,7 +57,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-01c",
     name: "UC-01C: Fleet Transporter / Driver Signup & Mobile PWA Ingress",
-    specFile: "web/tests/e2e/pwa/business/usecases-identity-business.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-identity-business.spec.ts",
     category: "business",
     testFilter: "UC-01C:",
     tier: "Tier 1: Identity",
@@ -73,7 +73,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-01d",
     name: "UC-01D: Regional Mill Supplier Registration & Depot Portal Ingress",
-    specFile: "web/tests/e2e/pwa/business/usecases-identity-business.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-identity-business.spec.ts",
     category: "business",
     testFilter: "UC-01D:",
     tier: "Tier 1: Identity",
@@ -89,7 +89,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-01e",
     name: "UC-01E: Support Specialist Console & RBAC Privilege Elevation",
-    specFile: "web/tests/e2e/pwa/technical/usecases-identity-technical.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/usecases-identity-technical.spec.ts",
     category: "technical",
     testFilter: "UC-01E:",
     tier: "Tier 1: Identity",
@@ -105,7 +105,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-01f",
     name: "UC-01F: Finance & Tax Officer Audit Sign-In & Ledger Security",
-    specFile: "web/tests/e2e/pwa/technical/usecases-identity-technical.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/usecases-identity-technical.spec.ts",
     category: "technical",
     testFilter: "UC-01F:",
     tier: "Tier 1: Identity",
@@ -121,7 +121,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-01g",
     name: "UC-01G: Platform SRE Zero-Trust Sign-In & Mesh Observability",
-    specFile: "web/tests/e2e/pwa/technical/usecases-identity-technical.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/usecases-identity-technical.spec.ts",
     category: "technical",
     testFilter: "UC-01G:",
     tier: "Tier 1: Identity",
@@ -137,7 +137,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-01h",
     name: "UC-01H: Progressive Role Elevation with Operations Verification",
-    specFile: "web/tests/e2e/pwa/business/usecases-identity-business.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-identity-business.spec.ts",
     category: "business",
     testFilter: "UC-01H:",
     tier: "Tier 1: Identity",
@@ -153,7 +153,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-01i",
     name: "UC-01I: Multilingual Regional Dialect Selection (6 Languages)",
-    specFile: "web/tests/e2e/pwa/business/usecases-identity-business.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-identity-business.spec.ts",
     category: "business",
     testFilter: "UC-01I:",
     tier: "Tier 1: Identity",
@@ -169,7 +169,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-01j",
     name: "UC-01J: Federated Google OAuth Alternative Sign-In Simulation",
-    specFile: "web/tests/e2e/pwa/technical/usecases-identity-technical.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/usecases-identity-technical.spec.ts",
     category: "technical",
     testFilter: "UC-01J:",
     tier: "Tier 1: Identity",
@@ -185,7 +185,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-01k",
     name: "UC-01K: Inactive / Suspended Account Lockout Circuit Breaker",
-    specFile: "web/tests/e2e/pwa/technical/usecases-identity-technical.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/usecases-identity-technical.spec.ts",
     category: "technical",
     testFilter: "UC-01K:",
     tier: "Tier 1: Identity",
@@ -203,7 +203,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-04",
     name: "UC-04: Trade Credit 2-Phase Hold & Headroom Circuit Breaker",
-    specFile: "web/tests/e2e/pwa/business/usecases-commerce.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-commerce.spec.ts",
     category: "business",
     testFilter: "UC-04:",
     tier: "Tier 2: Commerce",
@@ -219,7 +219,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-05",
     name: "UC-05: Bulk Pamphlet Consignment Order & UPI QR Generation",
-    specFile: "web/tests/e2e/pwa/business/usecases-commerce.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-commerce.spec.ts",
     category: "business",
     testFilter: "UC-05:",
     tier: "Tier 2: Commerce",
@@ -235,7 +235,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-06",
     name: "UC-06: Hub Departure Gate Clearance & Cryptographic Handover OTP Verification",
-    specFile: "web/tests/e2e/pwa/business/usecases-commerce.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-commerce.spec.ts",
     category: "business",
     testFilter: "UC-06:",
     tier: "Tier 2: Commerce",
@@ -251,7 +251,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-07",
     name: "UC-07: Damaged Goods Rejection & 72-Hour RTO Protocol",
-    specFile: "web/tests/e2e/pwa/business/usecases-commerce.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-commerce.spec.ts",
     category: "business",
     testFilter: "UC-07:",
     tier: "Tier 2: Commerce",
@@ -269,7 +269,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-08",
     name: "UC-08: CoD Cash Collection, Custody Tracking & Daily Limit Guard",
-    specFile: "web/tests/e2e/pwa/business/usecases-custody-payouts.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-custody-payouts.spec.ts",
     category: "business",
     testFilter: "UC-08",
     tier: "Tier 3: Custody",
@@ -285,7 +285,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-09",
     name: "UC-09: End-of-Shift Cash Turn-In & Cryptographic Handover OTP Verification",
-    specFile: "web/tests/e2e/pwa/business/usecases-custody-payouts.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-custody-payouts.spec.ts",
     category: "business",
     testFilter: "UC-09",
     tier: "Tier 3: Custody",
@@ -301,7 +301,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-10",
     name: "UC-10: Cash Discrepancy & The Payout Custody Gate Circuit Breaker",
-    specFile: "web/tests/e2e/pwa/business/usecases-custody-payouts.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-custody-payouts.spec.ts",
     category: "business",
     testFilter: "UC-10",
     tier: "Tier 3: Custody",
@@ -317,7 +317,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-11",
     name: "UC-11: Bank Beneficiary Registration & KMS Account Encryption",
-    specFile: "web/tests/e2e/pwa/business/usecases-custody-payouts.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-custody-payouts.spec.ts",
     category: "business",
     testFilter: "UC-11",
     tier: "Tier 3: Custody",
@@ -333,7 +333,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-12",
     name: "UC-12: Cloud Tasks IMPS Bank Transfer Execution & UTR Settlement",
-    specFile: "web/tests/e2e/pwa/business/usecases-custody-payouts.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-custody-payouts.spec.ts",
     category: "business",
     testFilter: "UC-12",
     tier: "Tier 3: Custody",
@@ -349,7 +349,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-13",
     name: "UC-13: Supplier Funds Tracking, Merchant Commission & Driver Allocation Governance Console",
-    specFile: "web/tests/e2e/pwa/business/usecases-custody-payouts.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-custody-payouts.spec.ts",
     category: "business",
     testFilter: "UC-13",
     tier: "Tier 3: Custody",
@@ -367,7 +367,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-14",
     name: "UC-14: UPI TPAP Compliance, VPA Syntax Validation & Blacklist Rejection",
-    specFile: "web/tests/e2e/pwa/technical/usecases-governance-technical.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/usecases-governance-technical.spec.ts",
     category: "technical",
     testFilter: "UC-14",
     tier: "Tier 4: Governance",
@@ -383,7 +383,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-15",
     name: "UC-15: Real-Time AML Fraud Velocity Interception & Account Freeze Gate",
-    specFile: "web/tests/e2e/pwa/technical/usecases-governance-technical.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/usecases-governance-technical.spec.ts",
     category: "technical",
     testFilter: "UC-15",
     tier: "Tier 4: Governance",
@@ -399,7 +399,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-16",
     name: "UC-16: Dispute SLA Tracking, 24-Hour Countdown & Daily NPCI Compliance Report",
-    specFile: "web/tests/e2e/pwa/business/usecases-governance-business.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-governance-business.spec.ts",
     category: "business",
     testFilter: "UC-16",
     tier: "Tier 4: Governance",
@@ -415,7 +415,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-17",
     name: "UC-17: Multi-Role Versioned Clickwrap Policy Consent & Mandatory Re-Consent Gate",
-    specFile: "web/tests/e2e/pwa/technical/usecases-governance-technical.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/usecases-governance-technical.spec.ts",
     category: "technical",
     testFilter: "UC-17",
     tier: "Tier 4: Governance",
@@ -431,7 +431,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-18",
     name: "UC-18: Double-Entry Platform General Ledger & Zero-Sum Invariance Invariant Gate",
-    specFile: "web/tests/e2e/pwa/technical/usecases-governance-technical.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/usecases-governance-technical.spec.ts",
     category: "technical",
     testFilter: "UC-18",
     tier: "Tier 4: Governance",
@@ -447,7 +447,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-19",
     name: "UC-19: Nightly 3-Way Bank Reconciliation & Vertex AI Variance Analysis",
-    specFile: "web/tests/e2e/pwa/technical/usecases-governance-technical.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/usecases-governance-technical.spec.ts",
     category: "technical",
     testFilter: "UC-19",
     tier: "Tier 4: Governance",
@@ -463,7 +463,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-20",
     name: "UC-20: Section 194C/194O TDS Deductions, Government Challan Settlement & Ledger Balancing",
-    specFile: "web/tests/e2e/pwa/business/usecases-governance-business.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-governance-business.spec.ts",
     category: "business",
     testFilter: "UC-20",
     tier: "Tier 4: Governance",
@@ -479,7 +479,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "uc-21",
     name: "UC-21: Critical Path Roadmap Stage 10 Golden Path Integration",
-    specFile: "web/tests/e2e/pwa/business/usecases-governance-business.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/usecases-governance-business.spec.ts",
     category: "business",
     testFilter: "UC-21",
     tier: "Tier 4: Governance",
@@ -497,7 +497,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "config-geo-hierarchy",
     name: "UC-22 (FEAT-10.01): Platform 4-Tier Geo-Hierarchy & Village Registry",
-    specFile: "web/tests/e2e/pwa/technical/config-geo-hierarchy.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/config-geo-hierarchy.spec.ts",
     category: "technical",
     tier: "Tier 5: Platform",
     actor: "Support / Admin",
@@ -512,7 +512,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "config-subscription-plans",
     name: "UC-23 (FEAT-10.02): Commercial SaaS Subscription Plans & Tiered Tariffs",
-    specFile: "web/tests/e2e/pwa/business/config-subscription-plans.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/config-subscription-plans.spec.ts",
     category: "business",
     tier: "Tier 5: Platform",
     actor: "Merchant / Admin",
@@ -527,7 +527,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "config-tax-profiles",
     name: "UC-24 (FEAT-10.03): Regional Tax Profiles & Commodity GST Rates",
-    specFile: "web/tests/e2e/pwa/technical/config-tax-profiles.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/config-tax-profiles.spec.ts",
     category: "technical",
     tier: "Tier 5: Platform",
     actor: "Finance / Admin",
@@ -542,7 +542,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "support-supplier-bulk-ingest",
     name: "UC-25 (FEAT-10.08): Wholesale Mill Supplier Bulk Catalog Ingestion",
-    specFile: "web/tests/e2e/pwa/technical/support-supplier-bulk-ingest.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/support-supplier-bulk-ingest.spec.ts",
     category: "technical",
     tier: "Tier 5: Platform",
     actor: "Supplier / Support",
@@ -557,7 +557,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "support-supplier-proxy",
     name: "UC-26 (FEAT-10.04): Support-as-Supplier Proxy Impersonation & Audit Trail",
-    specFile: "web/tests/e2e/pwa/technical/support-supplier-proxy.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/support-supplier-proxy.spec.ts",
     category: "technical",
     tier: "Tier 5: Platform",
     actor: "Support / Supplier",
@@ -572,7 +572,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "status-services",
     name: "UC-27 (EPIC-12): Microservices Mesh Health & Database Isolation Probes",
-    specFile: "web/tests/e2e/pwa/technical/status-services.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/status-services.spec.ts",
     category: "technical",
     tier: "Tier 5: Platform",
     actor: "DevOps / SRE",
@@ -587,7 +587,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "status-test-runner",
     name: "UC-28 (FEAT-12.02): Live E2E Test Runner, Results Review & Video Playback Console",
-    specFile: "web/tests/e2e/pwa/technical/status-test-runner.spec.ts",
+    specFile: "app/tests/e2e/pwa/technical/status-test-runner.spec.ts",
     category: "technical",
     tier: "Tier 5: Platform",
     actor: "DevOps / SRE",
@@ -604,7 +604,7 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
   {
     id: "user-flow-login-role-village",
     name: "UC-01 / UC-02 / UC-03: User Journey: Login, Role Elevation, Corridor & Village Persistence",
-    specFile: "web/tests/e2e/pwa/business/user-flow-login-role-village.spec.ts",
+    specFile: "app/tests/e2e/pwa/business/user-flow-login-role-village.spec.ts",
     category: "business",
     tier: "Full Journey Baseline",
     actor: "Buyer / Merchant / Support",
@@ -620,8 +620,8 @@ const DEFAULT_SUITES: TestCaseSuite[] = [
 
 export function testRunnerPlugin(): Plugin {
   const rootDir = path.resolve(__dirname, "..");
-  const recordingsDir = path.resolve(rootDir, "web", "tests", "e2e", "recordings");
-  const pubRecordingsDir = path.resolve(rootDir, "web", "public", "recordings");
+  const recordingsDir = path.resolve(rootDir, "app", "tests", "e2e", "recordings");
+  const pubRecordingsDir = path.resolve(rootDir, "app", "public", "recordings");
   const testResultsFile = path.resolve(recordingsDir, "test-results.json");
   const pubTestResultsFile = path.resolve(pubRecordingsDir, "test-results.json");
 
@@ -794,7 +794,7 @@ export function testRunnerPlugin(): Plugin {
             // Execute Playwright test in background
             const startTime = Date.now();
             const specFilePath = path.resolve(rootDir, targetSuite.specFile);
-            const testResultsDir = path.resolve(rootDir, "web", "tests", "e2e", "test-results");
+            const testResultsDir = path.resolve(rootDir, "app", "tests", "e2e", "test-results");
 
             console.log(`[TestRunner] Executing Playwright test: ${specFilePath} ${targetSuite.testFilter ? `(-g "${targetSuite.testFilter}")` : ""}`);
 
@@ -802,7 +802,7 @@ export function testRunnerPlugin(): Plugin {
               "playwright",
               "test",
               targetSuite.specFile,
-              "--config=web/playwright.config.ts",
+              "--config=app/playwright.config.ts",
               "--project=test",
             ];
             if (targetSuite.testFilter) {

@@ -111,4 +111,4 @@ echo "==========================================================================
 echo "API Gateway URL:  $GATEWAY_URL"
 echo "Health Check:     $GATEWAY_URL/health"
 echo "Cluster Status:   $GATEWAY_URL/health/services"
-echo "Update web/.env.$ENV with: REACT_APP_API_BASE_URL=$GATEWAY_URL"
+echo "Update app/.env.$ENV with: REACT_APP_API_BASE_URL=$GATEWAY_URL"

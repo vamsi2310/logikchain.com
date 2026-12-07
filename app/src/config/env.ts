@@ -2,11 +2,11 @@
  * Single backend switch for the PWA.
  *
  * Vite `--mode` loads the matching alias file, plus optional overlays:
- *   development → web/.env.development  → alias `dev`
- *   test        → web/.env.test         → alias `test`
- *   production  → web/.env.production   → alias `prod`
- *   emulator    → web/.env.emulator     → local emulators
- *   all modes   → web/.env.local        → personal overlay (gitignored)
+ *   development → app/.env.development  → alias `dev`
+ *   test        → app/.env.test         → alias `test`
+ *   production  → app/.env.production   → alias `prod`
+ *   emulator    → app/.env.emulator     → local emulators
+ *   all modes   → app/.env.local        → personal overlay (gitignored)
  *
  * Later files win: .env.local < .env.[mode] < .env.[mode].local
  * Do not set FIREBASE_PROJECT_ALIAS in .env.local.
@@ -111,7 +111,7 @@ export function requireFirebaseConfig(): void {
   const missing = missingFirebaseKeys();
   if (missing.length) {
     throw new Error(
-        `Firebase web config incomplete for alias "${env.alias}". Copy web/.env.${import.meta.env.MODE}.example to web/.env.${import.meta.env.MODE} and fill values from that alias's console.`,
+        `Firebase web config incomplete for alias "${env.alias}". Copy app/.env.${import.meta.env.MODE}.example to app/.env.${import.meta.env.MODE} and fill values from that alias's console.`,
     );
   }
 }

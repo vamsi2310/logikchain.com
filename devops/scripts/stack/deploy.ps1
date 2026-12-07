@@ -87,8 +87,8 @@ if ($Only -match "hosting" -and -not $SkipBuild) {
   & "$PSScriptRoot\..\web\build.ps1" -Alias $Alias
   if ($LASTEXITCODE -ne 0) { throw "Web build failed for $Alias" }
 
-  if (-not (Test-Path "web/dist/index.html")) {
-    throw "web/dist/index.html not found after build!"
+  if (-not (Test-Path "app/dist/index.html")) {
+    throw "app/dist/index.html not found after build!"
   }
 }
 

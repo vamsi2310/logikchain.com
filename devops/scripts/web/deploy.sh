@@ -58,8 +58,8 @@ else
   echo "Skipping build step (--skip-build)."
 fi
 
-if [[ ! -f "web/dist/index.html" ]]; then
-  echo "Error: web/dist/index.html not found! Ensure build succeeds before deploying hosting." >&2
+if [[ ! -f "app/dist/index.html" ]]; then
+  echo "Error: app/dist/index.html not found! Ensure build succeeds before deploying hosting." >&2
   exit 1
 fi
 

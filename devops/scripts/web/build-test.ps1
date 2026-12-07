@@ -3,7 +3,7 @@
   Build the Web App for TEST environment (test mode).
 
 .PARAMETER Clean
-  Remove web/dist before building.
+  Remove app/dist before building.
 
 .PARAMETER CheckOnly
   Run TypeScript type check without building.

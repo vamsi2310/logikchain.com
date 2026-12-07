@@ -6,7 +6,7 @@
   Target environment: dev | test | prod (maps to Vite modes development, test, production). Default is dev.
 
 .PARAMETER Clean
-  Remove web/dist before building.
+  Remove app/dist before building.
 
 .PARAMETER CheckOnly
   Run TypeScript type check without building (npm run lint).
@@ -43,36 +43,36 @@ Write-Host " Logikchain - Build Web App (Vite PWA)" -ForegroundColor Cyan
 Write-Host " Target Alias: $Alias ($buildScript)" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
-Push-Location "web"
+Push-Location "app"
 try {
   if (-not (Test-Path "node_modules")) {
-    Write-Host "node_modules not found in web directory. Installing dependencies..." -ForegroundColor Gray
+    Write-Host "node_modules not found in app directory. Installing dependencies..." -ForegroundColor Gray
     npm install
-    if ($LASTEXITCODE -ne 0) { throw "npm install failed in web" }
+    if ($LASTEXITCODE -ne 0) { throw "npm install failed in app" }
   }
 
   if ($Clean) {
     if (Test-Path "dist") {
-      Write-Host "Cleaning previous build output (web/dist)..." -ForegroundColor Yellow
+      Write-Host "Cleaning previous build output (app/dist)..." -ForegroundColor Yellow
       Remove-Item -Path "dist" -Recurse -Force -ErrorAction SilentlyContinue
     }
   }
 
   if ($CheckOnly) {
-    Write-Host "Running TypeScript type check (web/lint)..." -ForegroundColor Cyan
+    Write-Host "Running TypeScript type check (app/lint)..." -ForegroundColor Cyan
     npm run lint
     exit $LASTEXITCODE
   }
 
   Write-Host "Executing: npm run $buildScript..." -ForegroundColor Cyan
   npm run $buildScript
-  if ($LASTEXITCODE -ne 0) { throw "npm run $buildScript failed in web" }
+  if ($LASTEXITCODE -ne 0) { throw "npm run $buildScript failed in app" }
 
   if (-not (Test-Path "dist/index.html")) {
-    throw "Build completed but web/dist/index.html was not found!"
+    throw "Build completed but app/dist/index.html was not found!"
   }
 
-  Write-Host " Web App build completed successfully -> web/dist/" -ForegroundColor Green
+  Write-Host " Web App build completed successfully -> app/dist/" -ForegroundColor Green
 }
 finally {
   Pop-Location

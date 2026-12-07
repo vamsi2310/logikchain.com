@@ -165,5 +165,5 @@ Write-Host "====================================================================
 Write-Host "API Gateway URL:  $gatewayUrl" -ForegroundColor Cyan
 Write-Host "Health Check:     $gatewayUrl/health" -ForegroundColor Cyan
 Write-Host "Cluster Status:   $gatewayUrl/health/services" -ForegroundColor Cyan
-Write-Host "Update web/.env.$Env with: REACT_APP_API_BASE_URL=$gatewayUrl" -ForegroundColor Yellow
+Write-Host "Update app/.env.$Env with: REACT_APP_API_BASE_URL=$gatewayUrl" -ForegroundColor Yellow
 

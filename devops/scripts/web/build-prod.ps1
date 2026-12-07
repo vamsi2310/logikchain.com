@@ -3,7 +3,7 @@
   Build the Web App for PRODUCTION environment (production mode).
 
 .PARAMETER Clean
-  Remove web/dist before building.
+  Remove app/dist before building.
 
 .PARAMETER CheckOnly
   Run TypeScript type check without building.

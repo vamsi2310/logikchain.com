@@ -16,7 +16,7 @@ export function MissingConfig() {
         <div className="card">
           <p className="card-title">Missing {env.alias} Firebase keys</p>
           <p>
-            <code>npm run start:dev</code> reads <code>web/{envFile}</code>. That file is not in
+            <code>npm run start:dev</code> reads <code>app/{envFile}</code>. That file is not in
             the repo and is not present on this machine, so Auth/Firestore never start and the
             page stayed blank.
           </p>
@@ -27,14 +27,14 @@ export function MissingConfig() {
           <p>Stop this server, then:</p>
           <pre style={{ whiteSpace: "pre-wrap", font: "var(--text-caption)" }}>
             {`firebase emulators:start
-cd web
+cd app
 npm run start:emulator`}
           </pre>
         </div>
         <div className="card">
           <p className="card-title">Option 2 — remote {env.alias} project</p>
           <p>
-            Copy <code>web/{envFile}.example</code> to <code>web/{envFile}</code> (already
+            Copy <code>app/{envFile}.example</code> to <code>app/{envFile}</code> (already
             created locally if you pulled this tree) and paste the web app keys for alias{" "}
             <code>{env.alias}</code> from that Firebase console. Restart the Vite command.
           </p>

@@ -36,22 +36,22 @@ echo " Logikchain — Build Web App (Vite PWA)"
 echo " Target Alias: $ALIAS ($BUILD_CMD)"
 echo "=========================================================="
 
-cd web
+cd app
 
 if [[ ! -d "node_modules" ]]; then
-  echo "node_modules not found in web directory. Installing dependencies..."
+  echo "node_modules not found in app directory. Installing dependencies..."
   npm install
 fi
 
 if [[ "$CLEAN" -eq 1 ]]; then
   if [[ -d "dist" ]]; then
-    echo "Cleaning previous build output (web/dist)..."
+    echo "Cleaning previous build output (app/dist)..."
     rm -rf dist
   fi
 fi
 
 if [[ "$CHECK_ONLY" -eq 1 ]]; then
-  echo "Running TypeScript type check (web/lint)..."
+  echo "Running TypeScript type check (app/lint)..."
   exec npm run lint
 fi
 
@@ -59,8 +59,8 @@ echo "Executing: npm run $BUILD_CMD..."
 npm run "$BUILD_CMD"
 
 if [[ ! -f "dist/index.html" ]]; then
-  echo "Error: Build completed but web/dist/index.html not found!" >&2
+  echo "Error: Build completed but app/dist/index.html not found!" >&2
   exit 1
 fi
 
-echo " Web App build completed successfully -> web/dist/"
+echo " Web App build completed successfully -> app/dist/"

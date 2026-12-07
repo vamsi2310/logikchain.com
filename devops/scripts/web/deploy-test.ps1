@@ -3,7 +3,7 @@
   Build and Deploy the Web App to TEST (logikchain-test).
 
 .PARAMETER SkipBuild
-  Skip the build step and deploy the current web/dist directly.
+  Skip the build step and deploy the current app/dist directly.
 
 .PARAMETER Interactive
   Do not pass --non-interactive to firebase deploy.

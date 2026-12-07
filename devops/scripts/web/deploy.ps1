@@ -6,7 +6,7 @@
   Target environment alias: dev | test | prod.
 
 .PARAMETER SkipBuild
-  Skip the build step and deploy the current web/dist directly.
+  Skip the build step and deploy the current app/dist directly.
 
 .PARAMETER Force
   Skip interactive confirmation prompt when deploying to prod.
@@ -67,9 +67,9 @@ if (-not $SkipBuild) {
   Write-Host "Skipping build step as requested (-SkipBuild)." -ForegroundColor Yellow
 }
 
-# Verify web/dist exists
-if (-not (Test-Path "web/dist/index.html")) {
-  throw "web/dist/index.html not found! Ensure build succeeds before deploying hosting."
+# Verify app/dist exists
+if (-not (Test-Path "app/dist/index.html")) {
+  throw "app/dist/index.html not found! Ensure build succeeds before deploying hosting."
 }
 
 # 2. Deploy hosting with Firebase CLI
