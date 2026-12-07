@@ -1,3 +1,3 @@
-import config from './playwright.pwa.config';
+import config from './web/playwright.config';
 export default config;
 

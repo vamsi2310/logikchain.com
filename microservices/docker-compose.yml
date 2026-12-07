@@ -1,12 +1,5 @@
 version: '3.8'
 
-# Common environment for all domain microservices performing independent Firebase syncs
-x-microservice-env: &service-env
-  NODE_ENV: development
-  GCLOUD_PROJECT: logikchain-dev
-  FIREBASE_STORAGE_BUCKET: logikchain-dev.appspot.com
-  SYNC_INTERVAL_MS: "2000"
-
 services:
   # ─── OPTIONAL CACHE INFRASTRUCTURE ───────────────────────────────────────
   redis:
@@ -20,7 +13,7 @@ services:
   gateway:
     build:
       context: .
-      dockerfile: devops/docker/Dockerfile.gateway
+      dockerfile: ../devops/docker/Dockerfile.gateway
     container_name: logikchain-gateway
     restart: unless-stopped
     ports:
@@ -48,229 +41,11 @@ services:
       - payments-service
       - social-connect-service
 
-  # ─── DOMAIN MICROSERVICES (CONTAINER-LOCAL POSTGRES & FIREBASE SYNC) ─────
-  identity-service:
-    build:
-      context: .
-      dockerfile: devops/docker/Dockerfile.service
-      args:
-        SERVICE_NAME: identity-service
-    container_name: logikchain-identity
-    restart: unless-stopped
-    ports:
-      - "4001:4001"
-    environment:
-      <<: *service-env
-      PORT: 4001
-      SERVICE_NAME: identity-service
-      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/identity_db
-    volumes:
-      - identity-pgdata:/var/lib/postgresql/data
-
-  orders-service:
-    build:
-      context: .
-      dockerfile: devops/docker/Dockerfile.service
-      args:
-        SERVICE_NAME: orders-service
-    container_name: logikchain-orders
-    restart: unless-stopped
-    ports:
-      - "4002:4002"
-    environment:
-      <<: *service-env
-      PORT: 4002
-      SERVICE_NAME: orders-service
-      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/orders_db
-    volumes:
-      - orders-pgdata:/var/lib/postgresql/data
-
-  gigs-service:
-    build:
-      context: .
-      dockerfile: devops/docker/Dockerfile.service
-      args:
-        SERVICE_NAME: gigs-service
-    container_name: logikchain-gigs
-    restart: unless-stopped
-    ports:
-      - "4003:4003"
-    environment:
-      <<: *service-env
-      PORT: 4003
-      SERVICE_NAME: gigs-service
-      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/gigs_db
-    volumes:
-      - gigs-pgdata:/var/lib/postgresql/data
-
-  pamphlet-service:
-    build:
-      context: .
-      dockerfile: devops/docker/Dockerfile.service
-      args:
-        SERVICE_NAME: pamphlet-service
-    container_name: logikchain-pamphlet
-    restart: unless-stopped
-    ports:
-      - "4004:4004"
-    environment:
-      <<: *service-env
-      PORT: 4004
-      SERVICE_NAME: pamphlet-service
-      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/pamphlet_db
-    volumes:
-      - pamphlet-pgdata:/var/lib/postgresql/data
-
-  payments-service:
-    build:
-      context: .
-      dockerfile: devops/docker/Dockerfile.service
-      args:
-        SERVICE_NAME: payments-service
-    container_name: logikchain-payments
-    restart: unless-stopped
-    ports:
-      - "4005:4005"
-    environment:
-      <<: *service-env
-      PORT: 4005
-      SERVICE_NAME: payments-service
-      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/payments_db
-      PSP_WEBHOOK_SECRET: dev_secret_key
-    volumes:
-      - payments-pgdata:/var/lib/postgresql/data
-
-  payouts-service:
-    build:
-      context: .
-      dockerfile: devops/docker/Dockerfile.service
-      args:
-        SERVICE_NAME: payouts-service
-    container_name: logikchain-payouts
-    restart: unless-stopped
-    ports:
-      - "4006:4006"
-    environment:
-      <<: *service-env
-      PORT: 4006
-      SERVICE_NAME: payouts-service
-      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/payouts_db
-    volumes:
-      - payouts-pgdata:/var/lib/postgresql/data
-
-  cash-service:
-    build:
-      context: .
-      dockerfile: devops/docker/Dockerfile.service
-      args:
-        SERVICE_NAME: cash-service
-    container_name: logikchain-cash
-    restart: unless-stopped
-    ports:
-      - "4007:4007"
-    environment:
-      <<: *service-env
-      PORT: 4007
-      SERVICE_NAME: cash-service
-      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/cash_db
-    volumes:
-      - cash-pgdata:/var/lib/postgresql/data
-
-  credit-service:
-    build:
-      context: .
-      dockerfile: devops/docker/Dockerfile.service
-      args:
-        SERVICE_NAME: credit-service
-    container_name: logikchain-credit
-    restart: unless-stopped
-    ports:
-      - "4008:4008"
-    environment:
-      <<: *service-env
-      PORT: 4008
-      SERVICE_NAME: credit-service
-      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/credit_db
-    volumes:
-      - credit-pgdata:/var/lib/postgresql/data
-
-  finance-service:
-    build:
-      context: .
-      dockerfile: devops/docker/Dockerfile.service
-      args:
-        SERVICE_NAME: finance-service
-    container_name: logikchain-finance
-    restart: unless-stopped
-    ports:
-      - "4009:4009"
-    environment:
-      <<: *service-env
-      PORT: 4009
-      SERVICE_NAME: finance-service
-      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/finance_db
-    volumes:
-      - finance-pgdata:/var/lib/postgresql/data
-
-  config-service:
-    build:
-      context: .
-      dockerfile: devops/docker/Dockerfile.service
-      args:
-        SERVICE_NAME: config-service
-    container_name: logikchain-config
-    restart: unless-stopped
-    ports:
-      - "4010:4010"
-    environment:
-      <<: *service-env
-      PORT: 4010
-      SERVICE_NAME: config-service
-      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/config_db
-    volumes:
-      - config-pgdata:/var/lib/postgresql/data
-
-  governance-service:
-    build:
-      context: .
-      dockerfile: devops/docker/Dockerfile.service
-      args:
-        SERVICE_NAME: governance-service
-    container_name: logikchain-governance
-    restart: unless-stopped
-    ports:
-      - "4011:4011"
-    environment:
-      <<: *service-env
-      PORT: 4011
-      SERVICE_NAME: governance-service
-      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/governance_db
-    volumes:
-      - governance-pgdata:/var/lib/postgresql/data
-
-  social-connect-service:
-    build:
-      context: .
-      dockerfile: devops/docker/Dockerfile.service
-      args:
-        SERVICE_NAME: social-connect-service
-    container_name: logikchain-social-connect
-    restart: unless-stopped
-    ports:
-      - "4012:4012"
-    environment:
-      <<: *service-env
-      PORT: 4012
-      SERVICE_NAME: social-connect-service
-      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/social_connect_db
-    volumes:
-      - social-connect-pgdata:/var/lib/postgresql/data
-
   # ─── FIREBASE SYNC BRIDGE (CENTRAL INTEGRATION FOR RUST MICROSERVICES) ───
   firebase-bridge:
     build:
       context: .
-      dockerfile: devops/docker/Dockerfile.firebase-bridge
+      dockerfile: ../devops/docker/Dockerfile.firebase-bridge
     container_name: logikchain-firebase-bridge
     restart: unless-stopped
     ports:
@@ -281,40 +56,19 @@ services:
       GCLOUD_PROJECT: logikchain-dev
       FIREBASE_STORAGE_BUCKET: logikchain-dev.appspot.com
       ENABLE_INBOUND_LISTENERS: "false"
-      ORDERS_SERVICE_URL: http://orders-service-rust:4002
+      ORDERS_SERVICE_URL: http://orders-service:4002
 
-  # ─── RUST PILOT MICROSERVICE (EMBEDDED SQLITE + WAL MODE) ─────────────────
-  orders-service-rust:
-    build:
-      context: rust-services
-      dockerfile: Dockerfile.rust-service
-      args:
-        SERVICE_NAME: orders-service
-    container_name: logikchain-orders-rust
-    restart: unless-stopped
-    ports:
-      - "4022:4002"
-    environment:
-      PORT: 4002
-      DATABASE_PATH: /data/orders.db
-      FIREBASE_BRIDGE_URL: http://firebase-bridge:4050
-      SYNC_INTERVAL_MS: "2000"
-    volumes:
-      - orders-sqlitedata:/data
-    depends_on:
-      - firebase-bridge
-
-  # ─── RUST MICROSERVICES (AXUM + EMBEDDED SQLITE WAL) ───────────────────────
-  identity-service-rust:
+  # ─── RUST MICROSERVICES (AXUM + EMBEDDED SQLITE WAL) ──────────────────────
+  identity-service:
     build:
       context: rust-services
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: identity-service
-    container_name: logikchain-identity-service-rust
+    container_name: logikchain-identity-service
     restart: unless-stopped
     ports:
-      - "4101:4001"
+      - "4001:4001"
     environment:
       PORT: 4001
       DATABASE_PATH: /data/identity.db
@@ -325,16 +79,36 @@ services:
     depends_on:
       - firebase-bridge
 
-  gigs-service-rust:
+  orders-service:
+    build:
+      context: rust-services
+      dockerfile: Dockerfile.rust-service
+      args:
+        SERVICE_NAME: orders-service
+    container_name: logikchain-orders-service
+    restart: unless-stopped
+    ports:
+      - "4002:4002"
+    environment:
+      PORT: 4002
+      DATABASE_PATH: /data/orders.db
+      FIREBASE_BRIDGE_URL: http://firebase-bridge:4050
+      SYNC_INTERVAL_MS: "2000"
+    volumes:
+      - orders-service-sqlitedata:/data
+    depends_on:
+      - firebase-bridge
+
+  gigs-service:
     build:
       context: rust-services
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: gigs-service
-    container_name: logikchain-gigs-service-rust
+    container_name: logikchain-gigs-service
     restart: unless-stopped
     ports:
-      - "4103:4003"
+      - "4003:4003"
     environment:
       PORT: 4003
       DATABASE_PATH: /data/gigs.db
@@ -345,16 +119,16 @@ services:
     depends_on:
       - firebase-bridge
 
-  pamphlet-service-rust:
+  pamphlet-service:
     build:
       context: rust-services
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: pamphlet-service
-    container_name: logikchain-pamphlet-service-rust
+    container_name: logikchain-pamphlet-service
     restart: unless-stopped
     ports:
-      - "4104:4004"
+      - "4004:4004"
     environment:
       PORT: 4004
       DATABASE_PATH: /data/pamphlet.db
@@ -365,16 +139,16 @@ services:
     depends_on:
       - firebase-bridge
 
-  payments-service-rust:
+  payments-service:
     build:
       context: rust-services
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: payments-service
-    container_name: logikchain-payments-service-rust
+    container_name: logikchain-payments-service
     restart: unless-stopped
     ports:
-      - "4105:4005"
+      - "4005:4005"
     environment:
       PORT: 4005
       DATABASE_PATH: /data/payments.db
@@ -385,16 +159,16 @@ services:
     depends_on:
       - firebase-bridge
 
-  payouts-service-rust:
+  payouts-service:
     build:
       context: rust-services
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: payouts-service
-    container_name: logikchain-payouts-service-rust
+    container_name: logikchain-payouts-service
     restart: unless-stopped
     ports:
-      - "4106:4006"
+      - "4006:4006"
     environment:
       PORT: 4006
       DATABASE_PATH: /data/payouts.db
@@ -405,16 +179,16 @@ services:
     depends_on:
       - firebase-bridge
 
-  cash-service-rust:
+  cash-service:
     build:
       context: rust-services
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: cash-service
-    container_name: logikchain-cash-service-rust
+    container_name: logikchain-cash-service
     restart: unless-stopped
     ports:
-      - "4107:4007"
+      - "4007:4007"
     environment:
       PORT: 4007
       DATABASE_PATH: /data/cash.db
@@ -425,16 +199,16 @@ services:
     depends_on:
       - firebase-bridge
 
-  credit-service-rust:
+  credit-service:
     build:
       context: rust-services
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: credit-service
-    container_name: logikchain-credit-service-rust
+    container_name: logikchain-credit-service
     restart: unless-stopped
     ports:
-      - "4108:4008"
+      - "4008:4008"
     environment:
       PORT: 4008
       DATABASE_PATH: /data/credit.db
@@ -445,16 +219,16 @@ services:
     depends_on:
       - firebase-bridge
 
-  finance-service-rust:
+  finance-service:
     build:
       context: rust-services
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: finance-service
-    container_name: logikchain-finance-service-rust
+    container_name: logikchain-finance-service
     restart: unless-stopped
     ports:
-      - "4109:4009"
+      - "4009:4009"
     environment:
       PORT: 4009
       DATABASE_PATH: /data/finance.db
@@ -465,16 +239,16 @@ services:
     depends_on:
       - firebase-bridge
 
-  config-service-rust:
+  config-service:
     build:
       context: rust-services
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: config-service
-    container_name: logikchain-config-service-rust
+    container_name: logikchain-config-service
     restart: unless-stopped
     ports:
-      - "4110:4010"
+      - "4010:4010"
     environment:
       PORT: 4010
       DATABASE_PATH: /data/config.db
@@ -485,16 +259,16 @@ services:
     depends_on:
       - firebase-bridge
 
-  governance-service-rust:
+  governance-service:
     build:
       context: rust-services
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: governance-service
-    container_name: logikchain-governance-service-rust
+    container_name: logikchain-governance-service
     restart: unless-stopped
     ports:
-      - "4111:4011"
+      - "4011:4011"
     environment:
       PORT: 4011
       DATABASE_PATH: /data/governance.db
@@ -505,16 +279,16 @@ services:
     depends_on:
       - firebase-bridge
 
-  social-connect-service-rust:
+  social-connect-service:
     build:
       context: rust-services
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: social-connect-service
-    container_name: logikchain-social-connect-service-rust
+    container_name: logikchain-social-connect-service
     restart: unless-stopped
     ports:
-      - "4112:4012"
+      - "4012:4012"
     environment:
       PORT: 4012
       DATABASE_PATH: /data/socialConnect.db
@@ -524,8 +298,6 @@ services:
       - social-connect-service-sqlitedata:/data
     depends_on:
       - firebase-bridge
-
-
 
 volumes:
   identity-service-sqlitedata:
@@ -540,15 +312,3 @@ volumes:
   config-service-sqlitedata:
   governance-service-sqlitedata:
   social-connect-service-sqlitedata:
-  identity-pgdata:
-  orders-pgdata:
-  gigs-pgdata:
-  pamphlet-pgdata:
-  payments-pgdata:
-  payouts-pgdata:
-  cash-pgdata:
-  credit-pgdata:
-  finance-pgdata:
-  config-pgdata:
-  governance-pgdata:
-  social-connect-pgdata:

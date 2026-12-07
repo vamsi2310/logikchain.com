@@ -1,22 +1,4 @@
 {
-  "functions": [
-    {
-      "codebase": "default",
-      "ignore": [
-        "node_modules",
-        ".git",
-        "firebase-debug.log",
-        "firebase-debug.*.log",
-        "*.local"
-      ],
-      "source": "functions",
-      "runtime": "nodejs24",
-      "predeploy": [
-        "npm --prefix \"$RESOURCE_DIR\" run lint",
-        "npm --prefix \"$RESOURCE_DIR\" run build"
-      ]
-    }
-  ],
   "firestore": {
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
@@ -32,13 +14,6 @@
       "**/node_modules/**"
     ],
     "rewrites": [
-      {
-        "source": "/v1/**",
-        "function": {
-          "functionId": "api",
-          "region": "asia-south1"
-        }
-      },
       {
         "source": "/m",
         "destination": "/m/index.html"
@@ -80,9 +55,6 @@
   "emulators": {
     "auth": {
       "port": 9099
-    },
-    "functions": {
-      "port": 5001
     },
     "firestore": {
       "port": 8080

@@ -1,8 +1,16 @@
 # Dependencies and build output
 node_modules/
-functions/lib/
 web/dist/
+**/target/
 *.js.map
+
+# Test reports and recordings
+web/tests/e2e/playwright-report/
+web/tests/e2e/test-results/
+web/tests/e2e/recordings/
+playwright-report/
+test-results/
+recordings/
 
 # Per-alias env (templates stay: .env.example, .env.*.example, .env.emulator)
 .env
@@ -17,11 +25,6 @@ web/.env.test
 web/.env.production
 web/.env.local
 web/.env.*.local
-functions/.env
-functions/.env.dev
-functions/.env.test
-functions/.env.prod
-functions/.env.local
 
 # Secrets and keys
 **/serviceAccount*.json
@@ -48,9 +51,9 @@ android/build/
 .db-connector.pid
 
 # Bruno local overlays and run output
-tests/bruno/environments/*.local.bru
-tests/bruno/results/
-tests/bruno/node_modules/
+microservices/tests/bruno/environments/*.local.bru
+microservices/tests/bruno/results/
+microservices/tests/bruno/node_modules/
 
 # OS / editor
 .DS_Store
