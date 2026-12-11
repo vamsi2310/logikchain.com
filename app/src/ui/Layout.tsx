@@ -161,7 +161,7 @@ const PUBLIC_NAV: NavItem[] = [
   { to: "/how-it-works", label: "How It Works" },
   { to: "/merchants", label: "Village Shops" },
   { to: "/suppliers", label: "Suppliers" },
-  { to: "/riders", label: "Truck Drivers" },
+  { to: "/drivers", label: "Truck Drivers" },
 ];
 
 export function PublicLayout({
@@ -309,7 +309,7 @@ export function PublicLayout({
               <li><Link to="/how-it-works" className="hover:text-[#007CB8]">How It Works</Link></li>
               <li><Link to="/merchants" className="hover:text-[#007CB8]">Village Shops</Link></li>
               <li><Link to="/suppliers" className="hover:text-[#007CB8]">Wholesale Suppliers</Link></li>
-              <li><Link to="/riders" className="hover:text-[#007CB8]">Truck Drivers</Link></li>
+              <li><Link to="/drivers" className="hover:text-[#007CB8]">Truck Drivers</Link></li>
             </ul>
           </div>
           <div>
@@ -362,17 +362,7 @@ export function WorkspaceLayout({
   const [helpOpen, setHelpOpen] = useState(false);
   const [voiceOn, setVoiceOn] = useState<boolean>(() => isVoiceEnabled());
 
-  const inferredRole: UserRole =
-    role ||
-    (loc.pathname.startsWith("/m")
-      ? "merchant"
-      : loc.pathname.startsWith("/d")
-        ? "vehicle"
-        : loc.pathname.startsWith("/s")
-          ? "supplier"
-          : loc.pathname.startsWith("/x")
-            ? "support"
-            : "buyer");
+  const inferredRole: UserRole = role || "buyer";
   const theme = ROLE_THEMES[inferredRole];
 
   const proxySupplier =
@@ -480,7 +470,7 @@ export function WorkspaceLayout({
             </select>
             {actions}
             <Link
-              to="/notifications"
+              to="/alerts"
               aria-label="Notifications"
               className="flex min-h-[42px] min-w-[42px] items-center justify-center rounded-[10px] border border-[#CBD2C9] bg-white text-[#526058] hover:text-[#141A16]"
             >

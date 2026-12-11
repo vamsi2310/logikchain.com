@@ -12,10 +12,10 @@ import { Col } from "@/data/collections";
 import { fetchCollectionWithFallback } from "@/data/firestore";
 
 const DRIVER_NAV: NavItem[] = [
-  { to: "/d/gigs", label: "Assigned Gigs", icon: <Truck size={18} />, end: true },
-  { to: "/d/shifts", label: "Shifts", icon: <Clock size={18} /> },
-  { to: "/d/custody", label: "Cash Custody", icon: <CurrencyInr size={18} /> },
-  { to: "/d/earnings", label: "Earnings & Payouts", icon: <Bank size={18} /> },
+  { to: "/gigs", label: "Assigned Gigs", icon: <Truck size={18} />, end: true },
+  { to: "/shifts", label: "Shifts", icon: <Clock size={18} /> },
+  { to: "/custody", label: "Cash Custody", icon: <CurrencyInr size={18} /> },
+  { to: "/earnings", label: "Earnings & Payouts", icon: <Bank size={18} /> },
 ];
 
 export function DriverGigsPage() {

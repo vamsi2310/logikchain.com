@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{net::SocketAddr, sync::Arc};
 use tower_http::cors::CorsLayer;
-use tracing::{error, info};
+use tracing::info;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -208,18 +208,22 @@ async fn handle_list_products(
         let mut stmt = conn
             .prepare("SELECT sku_id, supplier_id, name, category, unit, retail_inr, wholesale_inr, mrp_inr, warehouse_stock, min_order_qty, status, created_at, updated_at FROM products WHERE supplier_id = ?1 ORDER BY updated_at DESC LIMIT 200")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        stmt.query_map(rusqlite::params![sid], product_row_to_json)
+        let rows = stmt
+            .query_map(rusqlite::params![sid], product_row_to_json)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
             .filter_map(|r| r.ok())
-            .collect()
+            .collect();
+        rows
     } else {
         let mut stmt = conn
             .prepare("SELECT sku_id, supplier_id, name, category, unit, retail_inr, wholesale_inr, mrp_inr, warehouse_stock, min_order_qty, status, created_at, updated_at FROM products ORDER BY updated_at DESC LIMIT 200")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        stmt.query_map([], product_row_to_json)
+        let rows = stmt
+            .query_map([], product_row_to_json)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
             .filter_map(|r| r.ok())
-            .collect()
+            .collect();
+        rows
     };
     Ok(Json(json!({ "success": true, "products": items })))
 }

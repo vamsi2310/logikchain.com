@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { Navigate, useNavigate } from "react-router-dom";
 import { RecaptchaVerifier } from "firebase/auth";
 import { doc, updateDoc } from "firebase/firestore";
 import {
@@ -47,8 +47,12 @@ export function LoginPage() {
   const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
   const nav = useNavigate();
   const { push } = useToast();
-  const { sendOtp, confirmOtp, refreshProfile } = useSession();
+  const { user, profile, sendOtp, confirmOtp, refreshProfile } = useSession();
   const { locale, setLocale } = useI18n();
+
+  if (user && profile?.role) {
+    return <Navigate to={roleHome(profile.role)} replace />;
+  }
 
   useEffect(() => {
     return () => {
@@ -342,7 +346,7 @@ export function ProfilePage() {
   const navItems = [
     { to: roleHome(role ?? "buyer"), label: "Back to workspace", icon: <ArrowRight size={18} /> },
     { to: "/profile", label: "Profile & Onboarding", icon: <UserCircle size={18} />, end: true },
-    { to: "/notifications", label: "Alerts & Chat", icon: <Bell size={18} /> },
+    { to: "/alerts", label: "Alerts & Chat", icon: <Bell size={18} /> },
   ];
 
   async function saveProfile(e: FormEvent) {
@@ -351,7 +355,7 @@ export function ProfilePage() {
     setSaving(true);
     try {
       const firestorePatch: Record<string, unknown> = {
-        name: name.trim(),
+        display_name: name.trim(),
       };
       if (villageId) firestorePatch.villageId = villageId;
       if (shopDetails.trim()) firestorePatch.shopDetails = shopDetails.trim();
@@ -579,7 +583,7 @@ export function ProfilePage() {
 
           {role === "buyer" && (
             <Card className="space-y-3">
-              <h2 className="text-sm font-bold text-[#141A16]">Become a PUDO Merchant or Driver (UC-01H)</h2>
+              <h2 className="text-sm font-bold text-[#141A16]">Become a Merchant or Driver (UC-01H)</h2>
               <form onSubmit={handleRoleUpgrade} className="space-y-2.5">
                 <Select value={targetRole} onChange={(e) => setTargetRole(e.target.value as "merchant" | "vehicle")}>
                   <option value="merchant">Kirana Merchant / PUDO Hub</option>
@@ -691,7 +695,7 @@ export function NotificationsPage() {
   const navItems = [
     { to: roleHome(role ?? "buyer"), label: "Workspace", icon: <ArrowRight size={18} /> },
     { to: "/profile", label: "Profile", icon: <UserCircle size={18} /> },
-    { to: "/notifications", label: "Alerts & Chat", icon: <Bell size={18} />, end: true },
+    { to: "/alerts", label: "Alerts & Chat", icon: <Bell size={18} />, end: true },
   ];
 
   const activeMessages = messages.filter((m) => m.conversation_id === activeConv);

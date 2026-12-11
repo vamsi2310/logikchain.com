@@ -39,7 +39,7 @@ service cloud.firestore {
 
     function profileSelfServiceKeys() {
       return [
-        "name", "address", "contactInfo", "location", "villageId",
+        "name", "display_name", "address", "contactInfo", "location", "villageId",
         "selectedMerchantId", "shopDetails", "gstin", "vehicleNumber",
         "vehicleType", "permissions", "shiftSchedule", "workingDays"
       ];

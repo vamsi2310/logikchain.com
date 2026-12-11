@@ -1,7 +1,9 @@
-import { Suspense, lazy } from "react";
+import { Suspense, lazy, type ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { AccountGuard, Guard } from "@/shared/guard";
 import { SplashScreen } from "@/shared/SplashScreen";
+import { roleHome, useSession } from "@/state/session";
+import type { UserRole } from "@/types/domain";
 import { PublicHomePage, PublicInfoPage } from "@/pages/public/PublicPages";
 import { StatusAndMicroservicesPage } from "@/pages/public/StatusPages";
 import { LoginPage, NotificationsPage, ProfilePage, UnauthorizedPage } from "@/pages/auth/AuthPages";
@@ -89,6 +91,15 @@ const SupportAuditPage = lazy(() =>
   import("@/pages/support/SupportPages").then((m) => ({ default: m.SupportAuditPage })),
 );
 
+function RoleSwitchRoute({ handlers }: { handlers: Partial<Record<UserRole, ReactNode>> }) {
+  const { role } = useSession();
+  return (
+    <AccountGuard>
+      {role && handlers[role] ? handlers[role] : <Navigate to={roleHome(role)} replace />}
+    </AccountGuard>
+  );
+}
+
 export function App() {
   return (
     <Suspense fallback={<SplashScreen />}>
@@ -140,7 +151,7 @@ export function App() {
           }
         />
         <Route
-          path="/riders"
+          path="/drivers"
           element={
             <PublicInfoPage
               eyebrow="Truck Drivers"
@@ -153,6 +164,7 @@ export function App() {
             />
           }
         />
+        <Route path="/riders" element={<Navigate to="/drivers" replace />} />
         <Route path="/status" element={<StatusAndMicroservicesPage mode="status" />} />
         <Route path="/microservices" element={<StatusAndMicroservicesPage mode="microservices" />} />
         <Route
@@ -231,53 +243,113 @@ export function App() {
         <Route path="/signup" element={<Navigate to="/login" replace />} />
         <Route path="/unauthorized" element={<UnauthorizedPage />} />
         <Route path="/profile" element={<AccountGuard><ProfilePage /></AccountGuard>} />
-        <Route path="/notifications" element={<AccountGuard><NotificationsPage /></AccountGuard>} />
-        <Route path="/help" element={<AccountGuard><ProfilePage /></AccountGuard>} />
+        <Route path="/alerts" element={<AccountGuard><NotificationsPage /></AccountGuard>} />
+        <Route path="/notifications" element={<Navigate to="/alerts" replace />} />
+        <Route path="/help" element={<Navigate to="/contact" replace />} />
+
+        {/* Shared Flat Role Routes */}
+        <Route
+          path="/gigs"
+          element={
+            <RoleSwitchRoute
+              handlers={{
+                merchant: <MerchantGigsPage />,
+                vehicle: <DriverGigsPage />,
+                supplier: <SupplierGigsPage />,
+              }}
+            />
+          }
+        />
+        <Route
+          path="/schedule"
+          element={
+            <RoleSwitchRoute
+              handlers={{
+                merchant: <MerchantSchedulePage />,
+                supplier: <SupplierSchedulePage />,
+                vehicle: <Navigate to="/shifts" replace />,
+              }}
+            />
+          }
+        />
+        <Route
+          path="/credit"
+          element={
+            <RoleSwitchRoute
+              handlers={{
+                merchant: <MerchantCreditPage />,
+                supplier: <SupplierFinancePage defaultTab="credit" />,
+              }}
+            />
+          }
+        />
 
         {/* Buyer Workspace */}
-        <Route path="/home" element={<Guard app="buyer"><BuyerHomePage /></Guard>} />
+        <Route path="/shop" element={<Guard app="buyer"><BuyerHomePage /></Guard>} />
+        <Route path="/home" element={<Navigate to="/shop" replace />} />
         <Route path="/cart" element={<Guard app="buyer"><BuyerCartPage /></Guard>} />
         <Route path="/orders" element={<Guard app="buyer"><BuyerOrdersPage /></Guard>} />
         <Route path="/orders/:orderId" element={<Guard app="buyer"><BuyerOrderDetailPage /></Guard>} />
 
         {/* Merchant PUDO Workspace */}
-        <Route path="/m" element={<Navigate to="/m/gigs" replace />} />
-        <Route path="/m/gigs" element={<Guard app="merchant"><MerchantGigsPage /></Guard>} />
-        <Route path="/m/orders" element={<Guard app="merchant"><MerchantPickupsPage /></Guard>} />
-        <Route path="/m/wholesale" element={<Guard app="merchant"><MerchantWholesalePage /></Guard>} />
-        <Route path="/m/credit" element={<Guard app="merchant"><MerchantCreditPage /></Guard>} />
-        <Route path="/m/schedule" element={<Guard app="merchant"><MerchantSchedulePage /></Guard>} />
-        <Route path="/m/*" element={<Navigate to="/m/gigs" replace />} />
+        <Route path="/pickups" element={<Guard app="merchant"><MerchantPickupsPage /></Guard>} />
+        <Route path="/wholesale" element={<Guard app="merchant"><MerchantWholesalePage /></Guard>} />
 
         {/* Supplier Workspace */}
-        <Route path="/s" element={<Navigate to="/s/dashboard" replace />} />
-        <Route path="/s/dashboard" element={<Guard app="supplier"><SupplierDashboardPage /></Guard>} />
-        <Route path="/s/gigs" element={<Guard app="supplier"><SupplierGigsPage /></Guard>} />
-        <Route path="/s/routes" element={<Guard app="supplier"><SupplierRoutesPage /></Guard>} />
-        <Route path="/s/inventory" element={<Guard app="supplier"><SupplierInventoryPage /></Guard>} />
-        <Route path="/s/pamphlets" element={<Guard app="supplier"><SupplierPamphletsPage /></Guard>} />
-        <Route path="/s/partners" element={<Guard app="supplier"><SupplierPartnersPage /></Guard>} />
-        <Route path="/s/schedule" element={<Guard app="supplier"><SupplierSchedulePage /></Guard>} />
-        <Route path="/s/credit" element={<Guard app="supplier"><SupplierFinancePage defaultTab="credit" /></Guard>} />
-        <Route path="/s/finance" element={<Guard app="supplier"><SupplierFinancePage /></Guard>} />
-        <Route path="/s/*" element={<Navigate to="/s/dashboard" replace />} />
+        <Route path="/dashboard" element={<Guard app="supplier"><SupplierDashboardPage /></Guard>} />
+        <Route path="/routes" element={<Guard app="supplier"><SupplierRoutesPage /></Guard>} />
+        <Route path="/inventory" element={<Guard app="supplier"><SupplierInventoryPage /></Guard>} />
+        <Route path="/pamphlets" element={<Guard app="supplier"><SupplierPamphletsPage /></Guard>} />
+        <Route path="/partners" element={<Guard app="supplier"><SupplierPartnersPage /></Guard>} />
+        <Route path="/finance" element={<Guard app="supplier"><SupplierFinancePage /></Guard>} />
 
-        {/* Driver (Vehicle) Read-only Route + Cash Custody & Payouts Workspace */}
-        <Route path="/d" element={<Navigate to="/d/gigs" replace />} />
-        <Route path="/d/gigs" element={<Guard app="vehicle"><DriverGigsPage /></Guard>} />
-        <Route path="/d/shifts" element={<Guard app="vehicle"><DriverShiftsPage /></Guard>} />
-        <Route path="/d/custody" element={<Guard app="vehicle"><DriverCustodyPage /></Guard>} />
-        <Route path="/d/earnings" element={<Guard app="vehicle"><DriverEarningsPage /></Guard>} />
-        <Route path="/d/*" element={<Navigate to="/d/gigs" replace />} />
+        {/* Driver (Vehicle) Workspace */}
+        <Route path="/shifts" element={<Guard app="vehicle"><DriverShiftsPage /></Guard>} />
+        <Route path="/custody" element={<Guard app="vehicle"><DriverCustodyPage /></Guard>} />
+        <Route path="/earnings" element={<Guard app="vehicle"><DriverEarningsPage /></Guard>} />
 
         {/* Support Ops Workspace */}
-        <Route path="/x" element={<Navigate to="/x/ops" replace />} />
-        <Route path="/x/ops" element={<Guard app="support"><SupportOpsPage /></Guard>} />
-        <Route path="/x/users" element={<Guard app="support"><SupportUsersPage /></Guard>} />
-        <Route path="/x/cash" element={<Guard app="support"><SupportCashPage /></Guard>} />
-        <Route path="/x/config" element={<Guard app="support"><SupportConfigPage /></Guard>} />
-        <Route path="/x/audit" element={<Guard app="support"><SupportAuditPage /></Guard>} />
-        <Route path="/x/*" element={<Navigate to="/x/ops" replace />} />
+        <Route path="/ops" element={<Guard app="support"><SupportOpsPage /></Guard>} />
+        <Route path="/users" element={<Guard app="support"><SupportUsersPage /></Guard>} />
+        <Route path="/cash" element={<Guard app="support"><SupportCashPage /></Guard>} />
+        <Route path="/config" element={<Guard app="support"><SupportConfigPage /></Guard>} />
+        <Route path="/audit" element={<Guard app="support"><SupportAuditPage /></Guard>} />
+
+        {/* Legacy Prefix Redirects */}
+        <Route path="/m" element={<Navigate to="/gigs" replace />} />
+        <Route path="/m/gigs" element={<Navigate to="/gigs" replace />} />
+        <Route path="/m/orders" element={<Navigate to="/pickups" replace />} />
+        <Route path="/m/wholesale" element={<Navigate to="/wholesale" replace />} />
+        <Route path="/m/credit" element={<Navigate to="/credit" replace />} />
+        <Route path="/m/schedule" element={<Navigate to="/schedule" replace />} />
+        <Route path="/m/*" element={<Navigate to="/gigs" replace />} />
+
+        <Route path="/s" element={<Navigate to="/dashboard" replace />} />
+        <Route path="/s/dashboard" element={<Navigate to="/dashboard" replace />} />
+        <Route path="/s/gigs" element={<Navigate to="/gigs" replace />} />
+        <Route path="/s/routes" element={<Navigate to="/routes" replace />} />
+        <Route path="/s/inventory" element={<Navigate to="/inventory" replace />} />
+        <Route path="/s/pamphlets" element={<Navigate to="/pamphlets" replace />} />
+        <Route path="/s/partners" element={<Navigate to="/partners" replace />} />
+        <Route path="/s/schedule" element={<Navigate to="/schedule" replace />} />
+        <Route path="/s/credit" element={<Navigate to="/credit" replace />} />
+        <Route path="/s/finance" element={<Navigate to="/finance" replace />} />
+        <Route path="/s/*" element={<Navigate to="/dashboard" replace />} />
+
+        <Route path="/d" element={<Navigate to="/gigs" replace />} />
+        <Route path="/d/gigs" element={<Navigate to="/gigs" replace />} />
+        <Route path="/d/shifts" element={<Navigate to="/shifts" replace />} />
+        <Route path="/d/custody" element={<Navigate to="/custody" replace />} />
+        <Route path="/d/earnings" element={<Navigate to="/earnings" replace />} />
+        <Route path="/d/*" element={<Navigate to="/gigs" replace />} />
+
+        <Route path="/x" element={<Navigate to="/ops" replace />} />
+        <Route path="/x/ops" element={<Navigate to="/ops" replace />} />
+        <Route path="/x/users" element={<Navigate to="/users" replace />} />
+        <Route path="/x/cash" element={<Navigate to="/cash" replace />} />
+        <Route path="/x/config" element={<Navigate to="/config" replace />} />
+        <Route path="/x/audit" element={<Navigate to="/audit" replace />} />
+        <Route path="/x/*" element={<Navigate to="/ops" replace />} />
 
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

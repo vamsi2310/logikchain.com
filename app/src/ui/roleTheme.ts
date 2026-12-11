@@ -49,11 +49,11 @@ export const ROLE_THEMES: Record<UserRole, RoleThemeConfig> = {
   merchant: {
     role: "merchant",
     taskTitle: "Run My Village Shop",
-    shortLabel: "PUDO Merchant",
+    shortLabel: "Merchant",
     modeLabel: "Shopkeeper Mode",
     actionLabel: "Open Shop Counter",
     simpleDesc: "Give customer bags with a 6-digit code and restock your store on 14-day credit.",
-    personaTag: "PUDO Merchant",
+    personaTag: "Merchant",
     image: "/images/roles/merchant.svg",
     accentHex: "#0C9488",
     pageBgClass: "bg-[#F4FBF9]",

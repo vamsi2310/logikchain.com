@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::IntoResponse,
     routing::{get, patch, post, put},
     Json, Router,
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{net::SocketAddr, sync::Arc};
 use tower_http::cors::CorsLayer;
-use tracing::{error, info};
+use tracing::info;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -237,9 +237,20 @@ async fn handle_update_gig(
     Path(gig_id): Path<String>,
     Json(payload): Json<serde_json::Value>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    let status = payload.get("status").and_then(|v| v.as_str());
-    let driver_id = payload.get("driverId").or_else(|| payload.get("driver_id")).and_then(|v| v.as_str());
-    let gig = update_gig_status_and_fetch(&state, &gig_id, status, driver_id, payload).await?;
+    let status = payload.get("status").and_then(|v| v.as_str()).map(str::to_owned);
+    let driver_id = payload
+        .get("driverId")
+        .or_else(|| payload.get("driver_id"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+    let gig = update_gig_status_and_fetch(
+        &state,
+        &gig_id,
+        status.as_deref(),
+        driver_id.as_deref(),
+        payload,
+    )
+    .await?;
     Ok(Json(json!({ "success": true, "gig": gig })))
 }
 
@@ -281,8 +292,12 @@ async fn handle_reassign_driver(
     Path(gig_id): Path<String>,
     Json(payload): Json<serde_json::Value>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    let driver_id = payload.get("driverId").or_else(|| payload.get("driver_id")).and_then(|v| v.as_str());
-    let gig = update_gig_status_and_fetch(&state, &gig_id, None, driver_id, payload).await?;
+    let driver_id = payload
+        .get("driverId")
+        .or_else(|| payload.get("driver_id"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+    let gig = update_gig_status_and_fetch(&state, &gig_id, None, driver_id.as_deref(), payload).await?;
     Ok(Json(json!({ "success": true, "gig": gig })))
 }
 

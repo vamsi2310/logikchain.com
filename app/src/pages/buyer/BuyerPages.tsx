@@ -29,7 +29,7 @@ import { Col } from "@/data/collections";
 import { fetchCollectionWithFallback } from "@/data/firestore";
 
 const BUYER_NAV: NavItem[] = [
-  { to: "/home", label: "Truck Feed", icon: <ShoppingBag size={18} />, end: true },
+  { to: "/shop", label: "Truck Feed", icon: <ShoppingBag size={18} />, end: true },
   { to: "/cart", label: "Cart", icon: <ShoppingCart size={18} /> },
   { to: "/orders", label: "My Orders", icon: <Receipt size={18} /> },
 ];
@@ -408,7 +408,7 @@ export function BuyerCartPage() {
     try {
       const res = await rustApi.createOrder(
         {
-          buyerId: profile?.id || "usr_8977848501",
+          buyerId: profile?.id || "",
           buyerName: profile?.name || "Kalyan Chakravarthy",
           merchantId: pudo.merchantId || "merch_sri_lakshmi",
           merchantName: pudo.merchantName || "Sri Lakshmi Kirana & PUDO",
@@ -515,7 +515,7 @@ export function BuyerCartPage() {
           description="Select staples or agri-inputs from the active village truck pamphlet to place a pickup or home-delivery order."
           action={
             <Link
-              to="/home"
+              to="/shop"
               className="inline-flex min-h-[42px] items-center rounded-[8px] bg-[#007CB8] px-4 text-sm font-semibold text-white"
             >
               Browse truck feed
@@ -652,7 +652,7 @@ export function BuyerOrdersPage() {
         setOrders(
           SAMPLE_ORDERS.map((o) => ({
             order_id: o.id,
-            buyer_id: "usr_8977848501",
+            buyer_id: "sample_buyer",
             buyer_name: o.buyerName,
             merchant_id: "merch_sri_lakshmi",
             merchant_name: o.merchantName,
@@ -744,7 +744,7 @@ export function BuyerOrderDetailPage() {
       if (fallback) {
         setOrder({
           order_id: fallback.id,
-          buyer_id: "usr_8977848501",
+          buyer_id: "sample_buyer",
           buyer_name: fallback.buyerName,
           merchant_id: "merch_sri_lakshmi",
           merchant_name: fallback.merchantName,

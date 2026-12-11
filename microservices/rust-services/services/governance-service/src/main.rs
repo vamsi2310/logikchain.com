@@ -40,7 +40,13 @@ async fn handle_log_action(
     let id = format!("aud_{}", Uuid::new_v4().simple());
     let actor = payload.get("actorId").and_then(|v| v.as_str()).unwrap_or("system");
     let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("STATE_TRANSITION");
-    let entity = payload.get("entity").and_then(|v| v.as_str()).unwrap_or("order");
+    let entity = payload.get("entity").and_then(|v| v.as_str()).unwrap_or("user");
+    let subject_id = payload
+        .get("subjectId")
+        .or_else(|| payload.get("targetUid"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let now = Utc::now().to_rfc3339();
 
     let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     conn.execute(
@@ -49,7 +55,56 @@ async fn handle_log_action(
         rusqlite::params![id, actor, action, entity, payload.to_string()],
     ).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+    let mut firestore_doc = payload.as_object().cloned().unwrap_or_default();
+    firestore_doc.insert("id".to_string(), json!(id));
+    firestore_doc.insert("actorId".to_string(), json!(actor));
+    firestore_doc.insert("subjectId".to_string(), json!(subject_id));
+    firestore_doc.insert("action".to_string(), json!(action));
+    firestore_doc.insert("entity".to_string(), json!(entity));
+    firestore_doc.insert("createdAt".to_string(), json!(now));
+
+    let _ = insert_outbox_event(
+        &conn,
+        &OutboxEvent {
+            id: Uuid::new_v4().to_string(),
+            service: state.service_name.clone(),
+            aggregate_type: "AuditLogEntry".to_string(),
+            aggregate_id: id.clone(),
+            operation: "INSERT".to_string(),
+            payload: serde_json::Value::Object(firestore_doc),
+            firestore_collection: "AuditLogEntries".to_string(),
+            created_at: Utc::now(),
+            synced_at: None,
+        },
+    );
+    drop(conn);
+    let _ = state.outbox_worker.flush_batch().await;
+
     Ok(Json(json!({ "success": true, "auditLogId": id, "action": action })))
+}
+
+async fn handle_list_audit_logs(State(state): State<AppState>) -> Result<impl IntoResponse, StatusCode> {
+    let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut stmt = conn
+        .prepare("SELECT id, actor_id, action, entity, payload, created_at FROM audit_logs ORDER BY created_at DESC LIMIT 100")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let logs: Vec<serde_json::Value> = stmt
+        .query_map([], |row| {
+            let payload_str: String = row.get(4)?;
+            let details: serde_json::Value = serde_json::from_str(&payload_str).unwrap_or_else(|_| json!({}));
+            Ok(json!({
+                "id": row.get::<_, String>(0)?,
+                "actorId": row.get::<_, String>(1)?,
+                "action": row.get::<_, String>(2)?,
+                "entity": row.get::<_, String>(3)?,
+                "details": details,
+                "createdAt": row.get::<_, String>(5)?,
+            }))
+        })
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .filter_map(|r| r.ok())
+        .collect();
+    Ok(Json(json!({ "success": true, "logs": logs, "vpas": [], "amlEvents": [] })))
 }
 
 
@@ -184,8 +239,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/sync/trigger", post(handle_sync_trigger))
         .route("/internal/sync-inbound", post(handle_inbound_sync))
         
-        .route("/v1/governance/audit-logs", post(handle_log_action))
-        .route("/governance/audit-logs", post(handle_log_action))
+        .route("/v1/governance/audit-logs", get(handle_list_audit_logs).post(handle_log_action))
+        .route("/governance/audit-logs", get(handle_list_audit_logs).post(handle_log_action))
     
         .layer(CorsLayer::permissive())
         .with_state(state);

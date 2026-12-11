@@ -18,7 +18,7 @@ import {
 import { WorkspaceLayout, type NavItem } from "@/ui/Layout";
 import { Badge, Button, Card, ErrorBanner, Input, Modal, Select, StatTile } from "@/ui/primitives";
 import { WorkingDaysSchedulePanel } from "@/shared/ScheduleManager";
-import { SUBSCRIPTION_PLANS } from "@/data/domainData";
+import { SUBSCRIPTION_PLANS, VILLAGES } from "@/data/domainData";
 import { formatMoney } from "@/format";
 import { useToast } from "@/state/toast";
 import { useSession } from "@/state/session";
@@ -28,14 +28,14 @@ import { Col } from "@/data/collections";
 import { fetchCollectionWithFallback, where } from "@/data/firestore";
 
 const SUPPLIER_NAV: NavItem[] = [
-  { to: "/s/dashboard", label: "Dashboard", icon: <ChartBar size={18} />, end: true },
-  { to: "/s/inventory", label: "Inventory", icon: <Package size={18} /> },
-  { to: "/s/pamphlets", label: "Pamphlets", icon: <ClipboardText size={18} /> },
-  { to: "/s/gigs", label: "Gigs", icon: <Truck size={18} /> },
-  { to: "/s/routes", label: "Routes", icon: <MapTrifold size={18} /> },
-  { to: "/s/partners", label: "Drivers & Merchants", icon: <Users size={18} /> },
-  { to: "/s/schedule", label: "Working Days", icon: <CalendarBlank size={18} /> },
-  { to: "/s/finance", label: "Finance & Credit", icon: <CurrencyInr size={18} /> },
+  { to: "/dashboard", label: "Dashboard", icon: <ChartBar size={18} />, end: true },
+  { to: "/inventory", label: "Inventory", icon: <Package size={18} /> },
+  { to: "/pamphlets", label: "Pamphlets", icon: <ClipboardText size={18} /> },
+  { to: "/gigs", label: "Gigs", icon: <Truck size={18} /> },
+  { to: "/routes", label: "Routes", icon: <MapTrifold size={18} /> },
+  { to: "/partners", label: "Drivers & Merchants", icon: <Users size={18} /> },
+  { to: "/schedule", label: "Working Days", icon: <CalendarBlank size={18} /> },
+  { to: "/finance", label: "Finance & Credit", icon: <CurrencyInr size={18} /> },
 ];
 
 function useActiveSupplierId(): { supplierId: string; isSupportProxy: boolean; exitProxy: () => void } {
@@ -47,7 +47,7 @@ function useActiveSupplierId(): { supplierId: string; isSupportProxy: boolean; e
   const supplierId = proxyId || profile?.supplierId || "sup_ongole_01";
   const exitProxy = () => {
     localStorage.removeItem("lc_support_supplier_context");
-    nav("/x/users");
+    nav("/users");
   };
   return { supplierId, isSupportProxy, exitProxy };
 }
@@ -1392,11 +1392,14 @@ export function SupplierPartnersPage() {
   const [drivers, setDrivers] = useState<Array<Record<string, unknown>>>([]);
   const [merchants, setMerchants] = useState<Array<Record<string, unknown>>>([]);
   const [routes, setRoutes] = useState<Array<Record<string, unknown>>>([]);
+  const [villages, setVillages] = useState<Array<{ id: string; name: string; pincode: string }>>(
+    VILLAGES.map((v) => ({ id: v.id, name: v.name, pincode: v.pincode })),
+  );
   const [loading, setLoading] = useState(true);
   const [partnerRole, setPartnerRole] = useState<"vehicle" | "merchant">("vehicle");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
-  const [villageId, setVillageId] = useState("vil_ongole_01");
+  const [villageId, setVillageId] = useState(VILLAGES[0]?.id || "vil_ongole_01");
   const [routeId, setRouteId] = useState("");
   const [extraInfo, setExtraInfo] = useState("");
   const [saving, setSaving] = useState(false);
@@ -1404,6 +1407,7 @@ export function SupplierPartnersPage() {
     id: string;
     role: "vehicle" | "merchant";
     name: string;
+    phone: string;
     extraInfo: string;
     villageId: string;
     routeId: string;
@@ -1414,7 +1418,7 @@ export function SupplierPartnersPage() {
   const loadPartners = useCallback(async () => {
     setLoading(true);
     try {
-      const [partnerRows, routesRows] = await Promise.all([
+      const [partnerRows, routesRows, villagesRows] = await Promise.all([
         fetchCollectionWithFallback<Record<string, unknown>>(
           Col.UserProfiles,
           [where("supplierId", "==", supplierId)],
@@ -1430,10 +1434,28 @@ export function SupplierPartnersPage() {
           async () => (await rustApi.listRoutes()).routes || [],
           100,
         ).catch(() => [] as Record<string, unknown>[]),
+        fetchCollectionWithFallback<Record<string, unknown>>(
+          Col.Villages,
+          [],
+          async () => (await rustApi.getHierarchy()).villages || [],
+          100,
+        ).catch(() => [] as Record<string, unknown>[]),
       ]);
       setDrivers(partnerRows.filter((p) => p.role === "vehicle"));
       setMerchants(partnerRows.filter((p) => p.role === "merchant"));
       setRoutes(routesRows);
+      if (villagesRows.length > 0) {
+        const mapped = villagesRows
+          .map((v) => ({
+            id: String(v.id || v.villageId || ""),
+            name: String(v.name || ""),
+            pincode: String(v.pincode || ""),
+          }))
+          .filter((v) => v.id);
+        if (mapped.length > 0) {
+          setVillages(mapped);
+        }
+      }
     } catch (err) {
       push(formatAppError(err, "Load partners").message, "error");
     } finally {
@@ -1484,6 +1506,7 @@ export function SupplierPartnersPage() {
     try {
       await rustApi.updateSupplierPartner(supplierId, editingPartner.id, {
         name: editingPartner.name.trim(),
+        phone: editingPartner.phone.trim() || undefined,
         villageId: editingPartner.role === "merchant" ? editingPartner.villageId.trim() || "vil_ongole_01" : undefined,
         routeId: editingPartner.role === "vehicle" ? editingPartner.routeId.trim() : undefined,
         status: editingPartner.status,
@@ -1537,7 +1560,7 @@ export function SupplierPartnersPage() {
             onChange={(e) => setPartnerRole(e.target.value as "vehicle" | "merchant")}
           >
             <option value="vehicle">Driver (Vehicle)</option>
-            <option value="merchant">PUDO Merchant</option>
+            <option value="merchant">Merchant</option>
           </Select>
           <Input
             label="Full / Shop Name"
@@ -1585,12 +1608,20 @@ export function SupplierPartnersPage() {
               />
             )
           ) : (
-            <Input
-              label="Village ID"
+            <Select
+              label="Assigned Village"
               value={villageId}
               onChange={(e) => setVillageId(e.target.value)}
-              placeholder="vil_ongole_01"
-            />
+            >
+              {villageId && !villages.some((v) => v.id === villageId) && (
+                <option value={villageId}>{villageId}</option>
+              )}
+              {villages.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.name} {v.pincode ? `(${v.pincode})` : ""}
+                </option>
+              ))}
+            </Select>
           )}
           <div className="md:col-span-5 flex justify-end">
             <Button type="submit" loading={saving}>
@@ -1639,6 +1670,7 @@ export function SupplierPartnersPage() {
                             id: pid,
                             role: "vehicle",
                             name: dName,
+                            phone: String(d.phone_number || d.phone || ""),
                             extraInfo: dVeh,
                             villageId: "",
                             routeId: dRoute,
@@ -1691,6 +1723,7 @@ export function SupplierPartnersPage() {
                             id: pid,
                             role: "merchant",
                             name: mName,
+                            phone: String(m.phone_number || m.phone || ""),
                             extraInfo: mShop,
                             villageId: mVil,
                             routeId: "",
@@ -1716,12 +1749,21 @@ export function SupplierPartnersPage() {
       >
         {editingPartner && (
           <form onSubmit={handleSavePartnerEdit} className="space-y-4">
-            <Input
-              label="Full / Shop Name"
-              value={editingPartner.name}
-              onChange={(e) => setEditingPartner((p) => (p ? { ...p, name: e.target.value } : p))}
-              required
-            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                label="Full / Shop Name"
+                value={editingPartner.name}
+                onChange={(e) => setEditingPartner((p) => (p ? { ...p, name: e.target.value } : p))}
+                required
+              />
+              <Input
+                label="Mobile Number"
+                type="tel"
+                value={editingPartner.phone}
+                onChange={(e) => setEditingPartner((p) => (p ? { ...p, phone: e.target.value } : p))}
+                placeholder="+919876543210 (leave blank to keep current)"
+              />
+            </div>
             <Input
               label={editingPartner.role === "vehicle" ? "Vehicle Registration Number" : "Shop Address"}
               value={editingPartner.extraInfo}
@@ -1758,11 +1800,20 @@ export function SupplierPartnersPage() {
                   />
                 )
               ) : (
-                <Input
-                  label="Assigned Village ID"
+                <Select
+                  label="Assigned Village"
                   value={editingPartner.villageId}
                   onChange={(e) => setEditingPartner((p) => (p ? { ...p, villageId: e.target.value } : p))}
-                />
+                >
+                  {editingPartner.villageId && !villages.some((v) => v.id === editingPartner.villageId) && (
+                    <option value={editingPartner.villageId}>{editingPartner.villageId}</option>
+                  )}
+                  {villages.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name} {v.pincode ? `(${v.pincode})` : ""}
+                    </option>
+                  ))}
+                </Select>
               )}
               <Select
                 label="Association Status"

@@ -211,7 +211,13 @@ app.patch('/v1/bridge/identity/users/:uid', async (req, res) => {
     }
     catch (err) {
         common_1.logger.error({ err }, 'Error updating identity user in Firebase');
-        return res.status(500).json({ error: err.message || 'Failed to update user' });
+        const status = typeof err?.statusCode === 'number' ? err.statusCode : 500;
+        return res.status(status).json({
+            error: {
+                code: err?.code || 'INTERNAL',
+                message: err?.message || 'Failed to update user',
+            },
+        });
     }
 });
 /**

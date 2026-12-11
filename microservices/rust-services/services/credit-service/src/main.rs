@@ -37,7 +37,12 @@ async fn handle_score_credit(
     State(state): State<AppState>,
     Json(payload): Json<serde_json::Value>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    let user_id = payload.get("userId").and_then(|v| v.as_str()).unwrap_or("usr_8977848501");
+    let user_id = payload
+        .get("userId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or(StatusCode::BAD_REQUEST)?;
     let score = 780;
     let limit = 50000.0;
 

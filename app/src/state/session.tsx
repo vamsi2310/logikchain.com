@@ -329,15 +329,14 @@ export function useSession() {
 export function roleHome(role: UserRole | null): string {
   switch (role) {
     case "merchant":
-      return "/m/gigs";
     case "vehicle":
-      return "/d/gigs";
+      return "/gigs";
     case "supplier":
-      return "/s/dashboard";
+      return "/dashboard";
     case "support":
-      return "/x/ops";
+      return "/ops";
     default:
-      return "/home";
+      return "/shop";
   }
 }
 

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{net::SocketAddr, sync::Arc};
 use tower_http::cors::CorsLayer;
-use tracing::{error, info};
+use tracing::info;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -277,66 +277,68 @@ async fn create_order(
     };
 
     // Atomic SQLite transaction: Order insert + Outbox event
-    let tx_res = conn.transaction();
-    match tx_res {
-        Ok(tx) => {
-            let res = tx.execute(
-                "INSERT INTO orders (
+    {
+        let tx = match conn.transaction() {
+            Ok(tx) => tx,
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "Failed opening transaction", "details": e.to_string() })),
+                );
+            }
+        };
+
+        let res = tx.execute(
+            "INSERT INTO orders (
                     order_id, buyer_id, merchant_id, supplier_id, gig_id,
                     status, payment_type, total_amount, items, delivery_address,
                     credit_hold_id, payment_intent_id, idempotency_key, captured_at, updated_at
                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-                rusqlite::params![
-                    order_id,
-                    payload.buyer_id,
-                    payload.merchant_id,
-                    payload.supplier_id,
-                    payload.gig_id,
-                    status,
-                    payload.payment_type,
-                    payload.total_amount,
-                    payload.items.to_string(),
-                    delivery_address.to_string(),
-                    payload.credit_hold_id,
-                    payload.payment_intent_id,
-                    idempotency_key,
-                    now_str,
-                    now_str,
-                ],
+            rusqlite::params![
+                order_id,
+                payload.buyer_id,
+                payload.merchant_id,
+                payload.supplier_id,
+                payload.gig_id,
+                status,
+                payload.payment_type,
+                payload.total_amount,
+                payload.items.to_string(),
+                delivery_address.to_string(),
+                payload.credit_hold_id,
+                payload.payment_intent_id,
+                idempotency_key,
+                now_str,
+                now_str,
+            ],
+        );
+
+        if let Err(e) = res {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Failed inserting order", "details": e.to_string() })),
             );
-
-            if let Err(e) = res {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": "Failed inserting order", "details": e.to_string() })),
-                );
-            }
-
-            if let Err(e) = insert_outbox_event(&tx, &outbox_event) {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": "Failed recording outbox", "details": e.to_string() })),
-                );
-            }
-
-            if let Err(e) = tx.commit() {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": "Failed committing transaction", "details": e.to_string() })),
-                );
-            }
-
-            info!(order_id = %order_id, "Order created atomically in SQLite with outbox record");
-            drop(tx);
-            drop(conn);
-            let _ = state.outbox_worker.flush_batch().await;
-            (StatusCode::CREATED, Json(order_doc))
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Failed opening transaction", "details": e.to_string() })),
-        ),
+
+        if let Err(e) = insert_outbox_event(&tx, &outbox_event) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Failed recording outbox", "details": e.to_string() })),
+            );
+        }
+
+        if let Err(e) = tx.commit() {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Failed committing transaction", "details": e.to_string() })),
+            );
+        }
     }
+
+    info!(order_id = %order_id, "Order created atomically in SQLite with outbox record");
+    drop(conn);
+    let _ = state.outbox_worker.flush_batch().await;
+    (StatusCode::CREATED, Json(order_doc))
 }
 
 async fn get_order(

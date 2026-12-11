@@ -3,17 +3,22 @@ import { Link } from "react-router-dom";
 import { ShieldCheck, CurrencyInr, GlobeHemisphereEast, Scales, CheckCircle, WarningCircle, MagnifyingGlass } from "@phosphor-icons/react";
 import { WorkspaceLayout, type NavItem } from "@/ui/Layout";
 import { Badge, Button, Card, ErrorBanner, Input, Modal, Select, StatTile } from "@/ui/primitives";
+import { ROLE_THEMES } from "@/ui/roleTheme";
 import { formatMoney } from "@/format";
 import { useToast } from "@/state/toast";
+import { useSession } from "@/state/session";
 import { rustApi } from "@/api/microservices";
 import { formatAppError, type FormattedError } from "@/api/errors";
+import { Col } from "@/data/collections";
+import { fetchCollectionWithFallback, where } from "@/data/firestore";
+import type { UserRole } from "@/types/domain";
 
 const SUPPORT_NAV: NavItem[] = [
-  { to: "/x/ops", label: "Ops & Disputes", icon: <ShieldCheck size={18} />, end: true },
-  { to: "/x/users", label: "Search Users", icon: <MagnifyingGlass size={18} /> },
-  { to: "/x/cash", label: "Cash & Recon", icon: <CurrencyInr size={18} /> },
-  { to: "/x/config", label: "Geo & Plans", icon: <GlobeHemisphereEast size={18} /> },
-  { to: "/x/audit", label: "TPAP, AML & Audit", icon: <Scales size={18} /> },
+  { to: "/ops", label: "Ops & Disputes", icon: <ShieldCheck size={18} />, end: true },
+  { to: "/users", label: "Search Users", icon: <MagnifyingGlass size={18} /> },
+  { to: "/cash", label: "Cash & Recon", icon: <CurrencyInr size={18} /> },
+  { to: "/config", label: "Geo & Plans", icon: <GlobeHemisphereEast size={18} /> },
+  { to: "/audit", label: "TPAP, AML & Audit", icon: <Scales size={18} /> },
 ];
 
 export function SupportOpsPage() {
@@ -76,7 +81,7 @@ export function SupportOpsPage() {
       navItems={SUPPORT_NAV}
       actions={
         <div className="flex items-center gap-2">
-          <Link to="/x/users">
+          <Link to="/users">
             <Button size="sm" variant="secondary">
               <MagnifyingGlass size={15} />
               Search Users
@@ -562,7 +567,7 @@ export function SupportAuditPage() {
   const { push } = useToast();
   const [logs, setLogs] = useState<Array<Record<string, any>>>([]);
   const [vpaInput, setVpaInput] = useState("srikrishna@icici");
-  const [amlUid, setAmlUid] = useState("usr_8977848501");
+  const [amlUid, setAmlUid] = useState("");
   const [amlAmount, setAmlAmount] = useState("2500");
   const [amlResult, setAmlResult] = useState<Record<string, any> | null>(null);
   const [recording, setRecording] = useState(false);
@@ -570,8 +575,13 @@ export function SupportAuditPage() {
 
   const loadAll = useCallback(async () => {
     try {
-      const res = await rustApi.listGovernance();
-      setLogs(res.logs || []);
+      const fsLogs = await fetchCollectionWithFallback<Record<string, any>>(
+        Col.AuditLogEntries,
+        [],
+        async () => (await rustApi.listGovernance()).logs || [],
+        100,
+      );
+      setLogs(fsLogs);
     } catch {
       // fallback
     }
@@ -695,6 +705,7 @@ export function SupportAuditPage() {
 
 
 export function SupportUsersPage() {
+  const { profile } = useSession();
   const { push } = useToast();
   const [users, setUsers] = useState<Array<Record<string, any>>>([]);
   const [villages, setVillages] = useState<Array<{ id: string; name: string }>>([]);
@@ -718,15 +729,47 @@ export function SupportUsersPage() {
   const [creatingAccount, setCreatingAccount] = useState(false);
   const [editPartner, setEditPartner] = useState<{
     uid: string;
-    role: "vehicle" | "merchant";
+    role: "buyer" | "vehicle" | "merchant" | "supplier";
     name: string;
     supplierId: string;
     vehicleNumber: string;
     shopDetails: string;
     villageId: string;
+    before: Record<string, unknown>;
   } | null>(null);
   const [savingPartner, setSavingPartner] = useState(false);
   const [activeSupplier, setActiveSupplier] = useState<{ supplierId: string; user: Record<string, any> } | null>(null);
+  const [activeAccount, setActiveAccount] = useState<Record<string, any> | null>(null);
+
+  const recordSupportAudit = useCallback(
+    async (entry: {
+      action: string;
+      subjectId: string;
+      targetRole: string;
+      before?: Record<string, unknown> | null;
+      after?: Record<string, unknown> | null;
+      details?: string;
+    }) => {
+      try {
+        await rustApi.logAuditAction({
+          actorId: profile?.id || "support",
+          actorName: profile?.name || "Support Ops",
+          actorRole: "support",
+          subjectId: entry.subjectId,
+          targetRole: entry.targetRole,
+          entity: "UserProfile",
+          action: entry.action,
+          before: entry.before ?? null,
+          after: entry.after ?? null,
+          details: entry.details || "",
+          capturedAt: new Date().toISOString(),
+        });
+      } catch {
+        // Non-blocking audit log fallback
+      }
+    },
+    [profile?.id, profile?.name],
+  );
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -793,9 +836,25 @@ export function SupportUsersPage() {
     try {
       if (u.status === "suspended") {
         await rustApi.restoreUser(uid);
+        await recordSupportAudit({
+          action: "RESTORE_USER",
+          subjectId: uid,
+          targetRole: String(u.role || "buyer"),
+          before: { status: u.status },
+          after: { status: "approved" },
+          details: `Restored user ${u.display_name || uid}`,
+        });
         push(`Restored user ${u.display_name || uid}.`, "success");
       } else {
         await rustApi.suspendUser(uid, { reason: "Suspended by Support Ops" });
+        await recordSupportAudit({
+          action: "SUSPEND_USER",
+          subjectId: uid,
+          targetRole: String(u.role || "buyer"),
+          before: { status: u.status },
+          after: { status: "suspended" },
+          details: `Suspended user ${u.display_name || uid}`,
+        });
         push(`Suspended user ${u.display_name || uid}.`, "info");
       }
       await loadUsers();
@@ -806,11 +865,30 @@ export function SupportUsersPage() {
     }
   }
 
-  function openSupplierWorkspace(userRow: Record<string, any>) {
-    const supplierId = String(userRow.supplier_id || userRow.user_id);
-    localStorage.setItem("lc_support_supplier_context", supplierId);
-    setActiveSupplier({ supplierId, user: userRow });
-    push(`Opened Supplier account (${supplierId}) inside Support Ops.`, "info");
+  function openUserAccount(userRow: Record<string, any>) {
+    const uid = String(userRow.user_id || "");
+    const uRole = String(userRow.role || "buyer");
+    if (uRole === "support" || (profile?.id && uid === profile.id)) return;
+
+    void recordSupportAudit({
+      action: "OPEN_USER_ACCOUNT",
+      subjectId: uid,
+      targetRole: uRole,
+      details: `Opened ${uRole} account (${uid}) from Support Users`,
+    });
+
+    if (uRole === "supplier") {
+      const supplierId = String(userRow.supplier_id || uid);
+      localStorage.setItem("lc_support_supplier_context", supplierId);
+      setActiveAccount(null);
+      setActiveSupplier({ supplierId, user: userRow });
+      push(`Opened Supplier account (${supplierId}) inside Support Ops.`, "info");
+      return;
+    }
+
+    setActiveSupplier(null);
+    setActiveAccount(userRow);
+    push(`Opened ${uRole} account (${userRow.display_name || uid}).`, "info");
   }
 
   function closeSupplierWorkspace() {
@@ -834,6 +912,13 @@ export function SupportUsersPage() {
           gstin: supGstin.trim() || undefined,
           hubName: supHub.trim() || "Ongole Central Hub",
         });
+        await recordSupportAudit({
+          action: "CREATE_ACCOUNT",
+          subjectId: res.supplierId,
+          targetRole: "supplier",
+          after: { name: accountName.trim(), phone: accountPhone.trim(), gstin: supGstin.trim() || undefined, hubName: supHub.trim() || "Ongole Central Hub" },
+          details: `Created supplier ${res.supplierId}`,
+        });
         push(`Created supplier ${res.supplierId} with Firebase Auth & UserProfiles.`, "success");
         const sRes = await rustApi.listSuppliers().catch(() => null);
         if (sRes && Array.isArray(sRes.suppliers)) setSuppliers(sRes.suppliers);
@@ -853,6 +938,13 @@ export function SupportUsersPage() {
           shopDetails: createRole === "merchant" ? accountShopDetails.trim() || undefined : undefined,
         });
         const label = createRole === "vehicle" ? "driver" : "merchant";
+        await recordSupportAudit({
+          action: "CREATE_ACCOUNT",
+          subjectId: res.userId,
+          targetRole: createRole,
+          after: { role: createRole, name: accountName.trim(), supplierId: accountSupplierId, villageId: accountVillageId },
+          details: `Created ${label} account (${res.userId})`,
+        });
         push(`Created ${label} account (${res.userId}) with Firebase Auth & UserProfiles.`, "success");
       }
       setAccountName("");
@@ -873,24 +965,37 @@ export function SupportUsersPage() {
   async function handleSaveEditPartner(e: FormEvent) {
     e.preventDefault();
     if (!editPartner || !editPartner.name.trim()) return;
-    if (!editPartner.supplierId) {
+    if ((editPartner.role === "vehicle" || editPartner.role === "merchant") && !editPartner.supplierId) {
       push("Please select an associated supplier.", "error");
       return;
     }
     setSavingPartner(true);
     try {
-      await rustApi.updateUser(editPartner.uid, {
+      const patchBody: Record<string, unknown> = {
         displayName: editPartner.name.trim(),
-        supplierId: editPartner.supplierId,
-        ...(editPartner.role === "vehicle"
-          ? { vehicleNumber: editPartner.vehicleNumber.trim() }
-          : {
-              shopDetails: editPartner.shopDetails.trim(),
-              villageId: editPartner.villageId || "vil_ongole_01",
-            }),
+      };
+      if (editPartner.role === "vehicle") {
+        patchBody.supplierId = editPartner.supplierId;
+        patchBody.vehicleNumber = editPartner.vehicleNumber.trim();
+      } else if (editPartner.role === "merchant") {
+        patchBody.supplierId = editPartner.supplierId;
+        patchBody.shopDetails = editPartner.shopDetails.trim();
+        patchBody.villageId = editPartner.villageId || "vil_ongole_01";
+      } else {
+        patchBody.villageId = editPartner.villageId || "vil_ongole_01";
+      }
+
+      await rustApi.updateUser(editPartner.uid, patchBody);
+      await recordSupportAudit({
+        action: "EDIT_USER",
+        subjectId: editPartner.uid,
+        targetRole: editPartner.role,
+        before: editPartner.before,
+        after: patchBody,
+        details: `Edited ${editPartner.role} account (${editPartner.uid})`,
       });
       push(
-        `Updated ${editPartner.role === "vehicle" ? "driver" : "merchant"} account (${editPartner.uid}).`,
+        `Updated ${editPartner.role} account (${editPartner.uid}).`,
         "success",
       );
       setEditPartner(null);
@@ -931,6 +1036,31 @@ export function SupportUsersPage() {
           supplierId={activeSupplier.supplierId}
           supplierUser={activeSupplier.user}
           onClose={closeSupplierWorkspace}
+        />
+      ) : activeAccount ? (
+        <SupportUserAccountPanel
+          userRow={activeAccount}
+          onClose={() => setActiveAccount(null)}
+          onEdit={() => {
+            const uid = String(activeAccount.user_id || "");
+            const r = (String(activeAccount.role || "buyer") as "buyer" | "vehicle" | "merchant" | "supplier");
+            setEditPartner({
+              uid,
+              role: r,
+              name: String(activeAccount.display_name || ""),
+              supplierId: String(activeAccount.supplier_id || ""),
+              vehicleNumber: String(activeAccount.vehicle_number || ""),
+              shopDetails: String(activeAccount.shop_details || ""),
+              villageId: String(activeAccount.village_id || "vil_ongole_01"),
+              before: {
+                displayName: activeAccount.display_name,
+                supplierId: activeAccount.supplier_id,
+                vehicleNumber: activeAccount.vehicle_number,
+                shopDetails: activeAccount.shop_details,
+                villageId: activeAccount.village_id,
+              },
+            });
+          }}
         />
       ) : (
         <>
@@ -1149,18 +1279,26 @@ export function SupportUsersPage() {
           <div className="divide-y divide-[#E2E6E1]">
             {users.map((u) => {
               const uid = String(u.user_id || "");
+              const uRole = (String(u.role || "buyer") as UserRole);
+              const roleTheme = ROLE_THEMES[uRole] || ROLE_THEMES.buyer;
+              const isSelfOrSupport = uRole === "support" || (Boolean(profile?.id) && uid === profile?.id);
               const isSuspended = u.status === "suspended";
               return (
                 <div
                   key={uid}
-                  className="py-3 flex flex-wrap items-center justify-between gap-3"
+                  style={{ borderLeft: `4px solid ${roleTheme.accentHex}` }}
+                  className="py-3 pl-3 flex flex-wrap items-center justify-between gap-3"
                 >
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-bold text-[#141A16]">
+                      <span className="text-sm font-bold text-[#10182C]">
                         {String(u.display_name || "Unnamed User")}
                       </span>
-                      <Badge tone="neutral">{String(u.role || "buyer")}</Badge>
+                      <span
+                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold leading-5 ${roleTheme.tintBadgeClass}`}
+                      >
+                        {roleTheme.shortLabel}
+                      </span>
                       <Badge tone={isSuspended ? "danger" : "accent"}>
                         {String(u.status || "active")}
                       </Badge>
@@ -1168,7 +1306,7 @@ export function SupportUsersPage() {
                         <Badge tone="info">{String(u.official_client)}</Badge>
                       )}
                     </div>
-                    <div className="text-xs text-[#526058] flex flex-wrap gap-x-3 gap-y-0.5">
+                    <div className="text-xs text-[#475569] flex flex-wrap gap-x-3 gap-y-0.5">
                       <span className="font-mono">{uid}</span>
                       {u.phone_masked && <span>{String(u.phone_masked)}</span>}
                       {u.village_id && <span>Village: {String(u.village_id)}</span>}
@@ -1178,42 +1316,49 @@ export function SupportUsersPage() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {u.role === "supplier" && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => openSupplierWorkspace(u)}
-                      >
-                        Open Supplier Account
-                      </Button>
+                    {!isSelfOrSupport && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => openUserAccount(u)}
+                        >
+                          Open
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() =>
+                            setEditPartner({
+                              uid,
+                              role: (uRole === "vehicle" || uRole === "merchant" || uRole === "supplier" ? uRole : "buyer"),
+                              name: String(u.display_name || ""),
+                              supplierId: String(u.supplier_id || ""),
+                              vehicleNumber: String(u.vehicle_number || ""),
+                              shopDetails: String(u.shop_details || ""),
+                              villageId: String(u.village_id || "vil_ongole_01"),
+                              before: {
+                                displayName: u.display_name,
+                                supplierId: u.supplier_id,
+                                vehicleNumber: u.vehicle_number,
+                                shopDetails: u.shop_details,
+                                villageId: u.village_id,
+                              },
+                            })
+                          }
+                        >
+                          Edit
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant={isSuspended ? "secondary" : "danger"}
+                          loading={busyUid === uid}
+                          onClick={() => void toggleSuspension(u)}
+                        >
+                          {isSuspended ? "Restore" : "Suspend"}
+                        </Button>
+                      </>
                     )}
-                    {(u.role === "vehicle" || u.role === "merchant") && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() =>
-                          setEditPartner({
-                            uid,
-                            role: u.role === "vehicle" ? "vehicle" : "merchant",
-                            name: String(u.display_name || ""),
-                            supplierId: String(u.supplier_id || ""),
-                            vehicleNumber: String(u.vehicle_number || ""),
-                            shopDetails: String(u.shop_details || ""),
-                            villageId: String(u.village_id || "vil_ongole_01"),
-                          })
-                        }
-                      >
-                        Edit
-                      </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      variant={isSuspended ? "secondary" : "danger"}
-                      loading={busyUid === uid}
-                      onClick={() => void toggleSuspension(u)}
-                    >
-                      {isSuspended ? "Restore" : "Suspend"}
-                    </Button>
                   </div>
                 </div>
               );
@@ -1226,31 +1371,39 @@ export function SupportUsersPage() {
 
       <Modal
         open={Boolean(editPartner)}
-        title={editPartner?.role === "vehicle" ? "Edit Driver Account" : "Edit Merchant Account"}
+        title={`Edit ${editPartner?.role ? ROLE_THEMES[editPartner.role]?.shortLabel : "User"} Account`}
         subtitle={editPartner?.uid}
         onClose={() => setEditPartner(null)}
       >
         {editPartner && (
           <form onSubmit={handleSaveEditPartner} className="space-y-4">
             <Input
-              label={editPartner.role === "vehicle" ? "Driver Name" : "Merchant / Shop Name"}
+              label={
+                editPartner.role === "vehicle"
+                  ? "Driver Name"
+                  : editPartner.role === "merchant"
+                    ? "Merchant / Shop Name"
+                    : "Display Name"
+              }
               value={editPartner.name}
               onChange={(e) => setEditPartner({ ...editPartner, name: e.target.value })}
               required
             />
-            <Select
-              label="Associated Supplier"
-              value={editPartner.supplierId}
-              onChange={(e) => setEditPartner({ ...editPartner, supplierId: e.target.value })}
-              required
-            >
-              <option value="">Select a supplier...</option>
-              {suppliers.map((s) => (
-                <option key={String(s.supplier_id)} value={String(s.supplier_id)}>
-                  {String(s.name || s.supplier_id)} ({String(s.supplier_id)})
-                </option>
-              ))}
-            </Select>
+            {(editPartner.role === "vehicle" || editPartner.role === "merchant") && (
+              <Select
+                label="Associated Supplier"
+                value={editPartner.supplierId}
+                onChange={(e) => setEditPartner({ ...editPartner, supplierId: e.target.value })}
+                required
+              >
+                <option value="">Select a supplier...</option>
+                {suppliers.map((s) => (
+                  <option key={String(s.supplier_id)} value={String(s.supplier_id)}>
+                    {String(s.name || s.supplier_id)} ({String(s.supplier_id)})
+                  </option>
+                ))}
+              </Select>
+            )}
             {editPartner.role === "vehicle" ? (
               <Input
                 label="Vehicle Number"
@@ -1260,12 +1413,14 @@ export function SupportUsersPage() {
               />
             ) : (
               <>
-                <Input
-                  label="Shop Address / Details"
-                  value={editPartner.shopDetails}
-                  onChange={(e) => setEditPartner({ ...editPartner, shopDetails: e.target.value })}
-                  placeholder="Main Bazar, Maddipadu"
-                />
+                {editPartner.role === "merchant" && (
+                  <Input
+                    label="Shop Address / Details"
+                    value={editPartner.shopDetails}
+                    onChange={(e) => setEditPartner({ ...editPartner, shopDetails: e.target.value })}
+                    placeholder="Main Bazar, Maddipadu"
+                  />
+                )}
                 <Select
                   label="Village"
                   value={editPartner.villageId}
@@ -1295,6 +1450,85 @@ export function SupportUsersPage() {
         )}
       </Modal>
     </WorkspaceLayout>
+  );
+}
+
+function SupportUserAccountPanel({
+  userRow,
+  onClose,
+  onEdit,
+}: {
+  userRow: Record<string, any>;
+  onClose: () => void;
+  onEdit: () => void;
+}) {
+  const uid = String(userRow.user_id || "");
+  const uRole = (String(userRow.role || "buyer") as UserRole);
+  const roleTheme = ROLE_THEMES[uRole] || ROLE_THEMES.buyer;
+  const [orders, setOrders] = useState<Array<Record<string, any>>>([]);
+
+  useEffect(() => {
+    const field = uRole === "merchant" ? "merchantId" : "buyerId";
+    void fetchCollectionWithFallback<Record<string, any>>(
+      Col.Orders,
+      [where(field, "==", uid)],
+      async () => [],
+      20,
+    )
+      .then(setOrders)
+      .catch(() => {});
+  }, [uid, uRole]);
+
+  return (
+    <div className="space-y-4">
+      <Card className={`flex flex-wrap items-center justify-between gap-3 border-l-4 ${roleTheme.borderClass}`}>
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <span className="text-base font-bold text-[#10182C]">
+              {String(userRow.display_name || uid)}
+            </span>
+            <span
+              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${roleTheme.tintBadgeClass}`}
+            >
+              {roleTheme.shortLabel}
+            </span>
+          </div>
+          <div className="text-xs text-[#475569]">
+            UID: <span className="font-mono">{uid}</span> · {String(userRow.phone_masked || "")}
+            {userRow.village_id ? ` · Village: ${String(userRow.village_id)}` : ""}
+            {userRow.vehicle_number ? ` · Vehicle: ${String(userRow.vehicle_number)}` : ""}
+            {userRow.supplier_id ? ` · Supplier: ${String(userRow.supplier_id)}` : ""}
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button size="sm" onClick={onEdit}>
+            Edit Account
+          </Button>
+          <Button size="sm" variant="secondary" onClick={onClose}>
+            Back to Users
+          </Button>
+        </div>
+      </Card>
+
+      <Card className="space-y-3">
+        <h3 className="text-sm font-bold text-[#10182C]">Recent Account Activity ({orders.length})</h3>
+        {orders.length === 0 ? (
+          <p className="text-xs text-[#64748B]">No recent orders found for this account.</p>
+        ) : (
+          <div className="divide-y divide-[#DCE4EC]">
+            {orders.slice(0, 10).map((o) => (
+              <div key={String(o.id || o.order_id)} className="py-2 flex items-center justify-between text-xs">
+                <div>
+                  <span className="font-bold text-[#10182C]">{String(o.id || o.order_id)}</span>
+                  <span className="text-[#475569]"> · {String(o.status || "")}</span>
+                </div>
+                <span className="font-semibold tabular-nums">{formatMoney(Number(o.totalInr || o.total_amount || 0))}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+    </div>
   );
 }
 
@@ -1924,7 +2158,7 @@ function SupportSupplierPanel({
             <form onSubmit={handleAddPartner} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
               <Select label="Role" value={partnerRole} onChange={(e) => setPartnerRole(e.target.value as "vehicle" | "merchant")}>
                 <option value="vehicle">Driver (Vehicle)</option>
-                <option value="merchant">PUDO Merchant</option>
+                <option value="merchant">Merchant</option>
               </Select>
               <Input label="Name" value={partnerName} onChange={(e) => setPartnerName(e.target.value)} placeholder="Ramesh Naidu" required />
               <Input label="Mobile Number" value={partnerPhone} onChange={(e) => setPartnerPhone(e.target.value)} placeholder="+919876543210" required />

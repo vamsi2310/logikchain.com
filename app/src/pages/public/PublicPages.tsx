@@ -79,7 +79,7 @@ export function PublicHomePage() {
       navigate(roleHome(role));
       return;
     }
-    navigate(`/login?task=${targetRole}`);
+    navigate("/login");
   }
 
   return (

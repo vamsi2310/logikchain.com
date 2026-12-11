@@ -24,11 +24,11 @@ import { Col } from "@/data/collections";
 import { fetchCollectionWithFallback } from "@/data/firestore";
 
 const MERCHANT_NAV: NavItem[] = [
-  { to: "/m/gigs", label: "Incoming Gigs", icon: <Storefront size={18} />, end: true },
-  { to: "/m/orders", label: "Buyer Pickups", icon: <Package size={18} /> },
-  { to: "/m/wholesale", label: "Wholesale", icon: <ShoppingCart size={18} /> },
-  { to: "/m/credit", label: "Credit & Cash", icon: <CreditCard size={18} /> },
-  { to: "/m/schedule", label: "Working Days", icon: <CalendarBlank size={18} /> },
+  { to: "/gigs", label: "Incoming Gigs", icon: <Storefront size={18} />, end: true },
+  { to: "/pickups", label: "Buyer Pickups", icon: <Package size={18} /> },
+  { to: "/wholesale", label: "Wholesale", icon: <ShoppingCart size={18} /> },
+  { to: "/credit", label: "Credit & Cash", icon: <CreditCard size={18} /> },
+  { to: "/schedule", label: "Working Days", icon: <CalendarBlank size={18} /> },
 ];
 
 export function MerchantGigsPage() {
@@ -99,7 +99,7 @@ export function MerchantGigsPage() {
   }
 
   return (
-    <WorkspaceLayout title="Incoming Village Gigs & PUDO Hub" roleLabel="PUDO Merchant" navItems={MERCHANT_NAV}>
+    <WorkspaceLayout title="Incoming Village Gigs & PUDO Hub" roleLabel="Merchant" navItems={MERCHANT_NAV}>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <StatTile
           label="Available Credit"
@@ -243,7 +243,7 @@ export function MerchantPickupsPage() {
   }
 
   return (
-    <WorkspaceLayout title="Buyer Pickup Verification (PUDO Counter)" roleLabel="PUDO Merchant" navItems={MERCHANT_NAV}>
+    <WorkspaceLayout title="Buyer Pickup Verification (PUDO Counter)" roleLabel="Merchant" navItems={MERCHANT_NAV}>
       {bannerError && (
         <ErrorBanner
           title={bannerError.title}
@@ -401,7 +401,7 @@ export function MerchantWholesalePage() {
   }
 
   return (
-    <WorkspaceLayout title="Wholesale B2B Restock (Trade Credit)" roleLabel="PUDO Merchant" navItems={MERCHANT_NAV}>
+    <WorkspaceLayout title="Wholesale B2B Restock (Trade Credit)" roleLabel="Merchant" navItems={MERCHANT_NAV}>
       {bannerError && (
         <ErrorBanner
           title={bannerError.title}
@@ -678,7 +678,7 @@ export function MerchantCreditPage() {
   }
 
   return (
-    <WorkspaceLayout title="Working Capital Credit & Cash Custody" roleLabel="PUDO Merchant" navItems={MERCHANT_NAV}>
+    <WorkspaceLayout title="Working Capital Credit & Cash Custody" roleLabel="Merchant" navItems={MERCHANT_NAV}>
       {bannerError && (
         <ErrorBanner
           tone="danger"
@@ -821,7 +821,7 @@ export function MerchantCreditPage() {
 
 export function MerchantSchedulePage() {
   return (
-    <WorkspaceLayout title="Shop Working Days & Hours" roleLabel="PUDO Merchant" navItems={MERCHANT_NAV}>
+    <WorkspaceLayout title="Shop Working Days & Hours" roleLabel="Merchant" navItems={MERCHANT_NAV}>
       <WorkingDaysSchedulePanel roleKind="merchant" />
     </WorkspaceLayout>
   );

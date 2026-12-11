@@ -399,15 +399,78 @@ export class FirebaseBridge {
     }
     if (typeof updates.villageId === 'string' && updates.villageId.trim()) {
       allowed.village_id = updates.villageId.trim();
+      allowed.villageId = updates.villageId.trim();
+    }
+    if (typeof updates.routeId === 'string') {
+      allowed.route_id = updates.routeId.trim();
+      allowed.routeId = updates.routeId.trim();
+    } else if (typeof updates.route_id === 'string') {
+      allowed.route_id = updates.route_id.trim();
+      allowed.routeId = updates.route_id.trim();
+    }
+    if (typeof updates.status === 'string' && updates.status.trim()) {
+      allowed.status = updates.status.trim();
+    }
+    if (typeof updates.supplierId === 'string') {
+      allowed.supplier_id = updates.supplierId.trim();
+      allowed.supplierId = updates.supplierId.trim();
+    } else if (typeof updates.supplier_id === 'string') {
+      allowed.supplier_id = updates.supplier_id.trim();
+      allowed.supplierId = updates.supplier_id.trim();
     }
     if (typeof updates.locale === 'string' && updates.locale.trim()) {
       allowed.locale = updates.locale.trim();
     }
     if (typeof updates.shopDetails === 'string') {
       allowed.shop_details = updates.shopDetails;
+      allowed.shopDetails = updates.shopDetails;
     }
     if (typeof updates.vehicleNumber === 'string') {
       allowed.vehicle_number = updates.vehicleNumber;
+      allowed.vehicleNumber = updates.vehicleNumber;
+    }
+
+    const rawPhone =
+      typeof updates.phone === 'string'
+        ? updates.phone.trim()
+        : typeof updates.phoneNumber === 'string'
+          ? updates.phoneNumber.trim()
+          : typeof updates.phone_number === 'string'
+            ? updates.phone_number.trim()
+            : '';
+
+    if (rawPhone) {
+      const cleaned = rawPhone.replace(/[\s\-()]/g, '');
+      const e164 = /^[0-9]{10}$/.test(cleaned) ? `+91${cleaned}` : cleaned;
+      if (!/^\+[1-9][0-9]{6,14}$/.test(e164)) {
+        const err = new Error('Invalid mobile number. Use 10 digits or E.164 format (+91XXXXXXXXXX).') as Error & { statusCode?: number; code?: string };
+        err.statusCode = 400;
+        err.code = 'INVALID_ARGUMENT';
+        throw err;
+      }
+
+      const prevPhone = String(existing.phone_number || existing.phone || '').trim();
+      if (e164 !== prevPhone) {
+        try {
+          await this.auth.updateUser(uid, { phoneNumber: e164 });
+          await this.auth.revokeRefreshTokens(uid);
+        } catch (authErr: any) {
+          if (authErr?.code === 'auth/phone-number-already-exists') {
+            const err = new Error('This mobile number is already registered to another account.') as Error & { statusCode?: number; code?: string };
+            err.statusCode = 409;
+            err.code = 'PHONE_ALREADY_EXISTS';
+            throw err;
+          }
+          if (authErr?.code !== 'auth/user-not-found') {
+            throw authErr;
+          }
+        }
+      }
+
+      const tail = e164.length > 4 ? e164.slice(-4) : e164;
+      allowed.phone_number = e164;
+      allowed.phone = e164;
+      allowed.phone_masked = `••••••${tail}`;
     }
 
     await this.firestore.collection('UserProfiles').doc(uid).set(allowed, { merge: true });
