@@ -10,20 +10,25 @@ import {
   ArrowCounterClockwise,
   Plus,
   Minus,
+  CalendarBlank,
 } from "@phosphor-icons/react";
 import { WorkspaceLayout, type NavItem } from "@/ui/Layout";
 import { Badge, Button, Card, ErrorBanner, Input, Select, StatTile } from "@/ui/primitives";
+import { WorkingDaysSchedulePanel } from "@/shared/ScheduleManager";
 import { formatMoney } from "@/format";
 import { useToast } from "@/state/toast";
 import { useSession } from "@/state/session";
 import { rustApi, type ApiGig, type ApiOrder, type ApiSku } from "@/api/microservices";
 import { formatAppError, type FormattedError } from "@/api/errors";
+import { Col } from "@/data/collections";
+import { fetchCollectionWithFallback } from "@/data/firestore";
 
 const MERCHANT_NAV: NavItem[] = [
   { to: "/m/gigs", label: "Incoming Gigs", icon: <Storefront size={18} />, end: true },
   { to: "/m/orders", label: "Buyer Pickups", icon: <Package size={18} /> },
   { to: "/m/wholesale", label: "Wholesale", icon: <ShoppingCart size={18} /> },
   { to: "/m/credit", label: "Credit & Cash", icon: <CreditCard size={18} /> },
+  { to: "/m/schedule", label: "Working Days", icon: <CalendarBlank size={18} /> },
 ];
 
 export function MerchantGigsPage() {
@@ -42,15 +47,15 @@ export function MerchantGigsPage() {
 
   const loadData = useCallback(async () => {
     try {
-      const [gRes, oRes, cRes, cashRes, uRes] = await Promise.all([
-        rustApi.listGigs(),
-        rustApi.listOrders(),
-        rustApi.getCreditStatement(merchantId),
-        rustApi.getCashCustody(merchantId),
-        rustApi.getUser(merchantId),
+      const [gigsRows, ordersRows, cRes, cashRes, uRes] = await Promise.all([
+        fetchCollectionWithFallback<ApiGig>(Col.Gigs, [], async () => (await rustApi.listGigs()).gigs || [], 50),
+        fetchCollectionWithFallback<ApiOrder>(Col.Orders, [], async () => (await rustApi.listOrders()).orders || [], 100),
+        rustApi.getCreditStatement(merchantId).catch(() => ({ summary: {} as Record<string, unknown> })),
+        rustApi.getCashCustody(merchantId).catch(() => ({ summary: {} as Record<string, unknown> })),
+        rustApi.getUser(merchantId).catch(() => ({ user: null as Record<string, unknown> | null })),
       ]);
-      setGigs(gRes.gigs || []);
-      setOrdersCount((oRes.orders || []).filter((o) => o.status.toLowerCase() !== "delivered" && o.status.toLowerCase() !== "cancelled").length);
+      setGigs(gigsRows);
+      setOrdersCount(ordersRows.filter((o) => o.status.toLowerCase() !== "delivered" && o.status.toLowerCase() !== "cancelled").length);
       setCreditAvail(Number(cRes.summary?.totalAvailable ?? 46600));
       setCreditLimit(Number(cRes.summary?.totalLimit ?? 75000));
       setCashOnHand(Number(cashRes.summary?.activeBalance ?? 12450));
@@ -124,7 +129,7 @@ export function MerchantGigsPage() {
               type="checkbox"
               checked={homeDelivery}
               onChange={(e) => setHomeDelivery(e.target.checked)}
-              className="h-4 w-4 accent-[#166534]"
+              className="h-4 w-4 accent-[#0A7B71]"
             />
             <span>Offer doorstep delivery within village</span>
           </label>
@@ -185,8 +190,13 @@ export function MerchantPickupsPage() {
 
   const loadOrders = useCallback(async () => {
     try {
-      const res = await rustApi.listOrders();
-      setOrders(res.orders || []);
+      const ordersRows = await fetchCollectionWithFallback<ApiOrder>(
+        Col.Orders,
+        [],
+        async () => (await rustApi.listOrders()).orders || [],
+        100,
+      );
+      setOrders(ordersRows);
     } catch {
       // ignore
     }
@@ -328,12 +338,12 @@ export function MerchantWholesalePage() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [pRes, cRes, mRes] = await Promise.all([
-        rustApi.listProducts(),
-        rustApi.getCreditStatement(merchantId),
-        rustApi.listMerchantOrders({ merchantId }),
+      const [productsRows, cRes, mRes] = await Promise.all([
+        fetchCollectionWithFallback<ApiSku>(Col.Products, [], async () => (await rustApi.listProducts()).products || [], 100),
+        rustApi.getCreditStatement(merchantId).catch(() => ({ summary: {} as Record<string, unknown> })),
+        rustApi.listMerchantOrders({ merchantId }).catch(() => ({ merchantOrders: [] })),
       ]);
-      setProducts(pRes.products || []);
+      setProducts(productsRows);
       setCreditAvail(Number(cRes.summary?.totalAvailable ?? 0));
       setCreditLimit(Number(cRes.summary?.totalLimit ?? 75000));
       setCreditStatus(String(cRes.summary?.status || "ACTIVE"));
@@ -402,7 +412,7 @@ export function MerchantWholesalePage() {
         />
       )}
 
-      <Card className="flex flex-wrap items-center justify-between gap-4 bg-[#ECFDF3]/60 border-[#BBF7D0]">
+      <Card className="flex flex-wrap items-center justify-between gap-4 bg-[#E8F7F5]/60 border-[#AEE3DD]">
         <div>
           <div className="text-xs font-semibold text-[#526058]">Prakasam Agro &amp; Staples Hub · 14-Day Trade Credit</div>
           <div className="text-lg font-bold text-[#141A16] tabular-nums">
@@ -423,7 +433,7 @@ export function MerchantWholesalePage() {
                   <div>
                     <div className="text-sm font-semibold text-[#141A16]">{p.name}</div>
                     <div className="text-xs text-[#526058] tabular-nums">
-                      Wholesale: <strong className="text-[#166534]">{formatMoney(p.wholesaleInr)}</strong> / {p.unit} · Depot stock: {p.warehouseStock}
+                      Wholesale: <strong className="text-[#0A7B71]">{formatMoney(p.wholesaleInr)}</strong> / {p.unit} · Depot stock: {p.warehouseStock}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -716,7 +726,7 @@ export function MerchantCreditPage() {
             {(statement?.recentRepayments || []).slice(0, 3).map((r: Record<string, any>) => (
               <div key={String(r.id)} className="text-xs flex justify-between text-[#526058] tabular-nums">
                 <span>{String(r.channel)} · {String(r.reference_id)}</span>
-                <strong className="text-[#166534]">+{formatMoney(Number(r.amount))}</strong>
+                <strong className="text-[#0A7B71]">+{formatMoney(Number(r.amount))}</strong>
               </div>
             ))}
           </div>
@@ -805,6 +815,14 @@ export function MerchantCreditPage() {
           })}
         </div>
       </Card>
+    </WorkspaceLayout>
+  );
+}
+
+export function MerchantSchedulePage() {
+  return (
+    <WorkspaceLayout title="Shop Working Days & Hours" roleLabel="PUDO Merchant" navItems={MERCHANT_NAV}>
+      <WorkingDaysSchedulePanel roleKind="merchant" />
     </WorkspaceLayout>
   );
 }

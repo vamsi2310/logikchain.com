@@ -1,0 +1,17 @@
+﻿steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-f'
+      - 'Dockerfile.rust-service'
+      - '--build-arg'
+      - 'SERVICE_NAME=payouts-service'
+      - '--build-arg'
+      - 'PORT=4006'
+      - '-t'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/logikchain-microservices/payouts-service-rust:latest'
+      - '.'
+images:
+  - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/logikchain-microservices/payouts-service-rust:latest'
+substitutions:
+  _REGION: asia-south1

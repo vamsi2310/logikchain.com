@@ -45,43 +45,14 @@ async function authHeaders(): Promise<Record<string, string>> {
   }
 
   if (isFirebaseConfigured()) {
-    try {
-      const user = getFirebaseAuth().currentUser;
-      if (user) {
-        headers.Authorization = `Bearer ${await getIdToken(user)}`;
-      }
-    } catch {
-      // Fallback to stored dev token
-    }
-  }
-
-  if (!headers.Authorization && typeof localStorage !== "undefined") {
-    const testRole = localStorage.getItem("lc_test_role");
-    const roleUidMap: Record<string, string> = {
-      buyer: "usr_8977848501",
-      merchant: "merch_sri_lakshmi",
-      vehicle: "drv_ramesh_01",
-      supplier: "sup_ongole_01",
-      support: "test_operator_01",
-    };
-    const defaultUid = (testRole && roleUidMap[testRole]) || "usr_8977848501";
-    const devToken =
-      localStorage.getItem("lc_dev_token") ||
-      (testRole ? `dev-token:${defaultUid}:${testRole}` : undefined);
-    if (devToken) headers.Authorization = `Bearer ${devToken}`;
-    if (testRole) headers["X-User-Role"] = testRole;
-  }
-
-  if (isFirebaseConfigured()) {
-    try {
-      const check = getAppCheck();
-      if (check) {
-        const token = await getToken(check, false);
-        if (token.token) headers["X-Firebase-AppCheck"] = token.token;
-      }
-    } catch {
-      // App Check optional in local dev
-    }
+    const user = getFirebaseAuth().currentUser;
+    const check = getAppCheck();
+    const [idToken, appCheckToken] = await Promise.all([
+      user ? getIdToken(user).catch(() => null) : Promise.resolve(null),
+      check ? getToken(check, false).catch(() => null) : Promise.resolve(null),
+    ]);
+    if (idToken) headers.Authorization = `Bearer ${idToken}`;
+    if (appCheckToken?.token) headers["X-Firebase-AppCheck"] = appCheckToken.token;
   }
 
   try {
@@ -115,13 +86,13 @@ export async function apiRequest<T>(opts: RequestOptions): Promise<T> {
       try {
         json = JSON.parse(text) as unknown;
       } catch {
-        if (!res.ok) {
-          throw new ApiError(
-            res.status >= 500 ? "BAD_GATEWAY" : "INVALID_RESPONSE",
-            `API Gateway returned non-JSON HTTP ${res.status} (${res.statusText || "Gateway offline"}).`,
-            res.status,
-          );
-        }
+        throw new ApiError(
+          res.status >= 500 ? "BAD_GATEWAY" : "INVALID_RESPONSE",
+          res.ok
+            ? `API Gateway returned non-JSON response (HTTP ${res.status}). Backend microservices may be offline.`
+            : `API Gateway returned non-JSON HTTP ${res.status} (${res.statusText || "Gateway offline"}).`,
+          res.status,
+        );
       }
     }
     if (!res.ok) {

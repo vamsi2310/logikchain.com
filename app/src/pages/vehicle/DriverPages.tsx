@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Truck, CurrencyInr, DeviceMobile, MapPin, Bank, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
+import { Truck, CurrencyInr, DeviceMobile, MapPin, Bank, ShieldCheck, WarningCircle, Clock } from "@phosphor-icons/react";
 import { WorkspaceLayout, type NavItem } from "@/ui/Layout";
 import { Badge, Button, Card, ErrorBanner, Input, Select, StatTile } from "@/ui/primitives";
+import { DriverShiftSchedulePanel } from "@/shared/ScheduleManager";
 import { formatMoney } from "@/format";
 import { useToast } from "@/state/toast";
 import { useSession } from "@/state/session";
 import { rustApi, type ApiGig, type ApiOrder } from "@/api/microservices";
 import { formatAppError, type FormattedError } from "@/api/errors";
+import { Col } from "@/data/collections";
+import { fetchCollectionWithFallback } from "@/data/firestore";
 
 const DRIVER_NAV: NavItem[] = [
   { to: "/d/gigs", label: "Assigned Gigs", icon: <Truck size={18} />, end: true },
+  { to: "/d/shifts", label: "Shifts", icon: <Clock size={18} /> },
   { to: "/d/custody", label: "Cash Custody", icon: <CurrencyInr size={18} /> },
   { to: "/d/earnings", label: "Earnings & Payouts", icon: <Bank size={18} /> },
 ];
@@ -19,10 +23,13 @@ export function DriverGigsPage() {
   const [orders, setOrders] = useState<ApiOrder[]>([]);
 
   useEffect(() => {
-    void Promise.all([rustApi.listGigs(), rustApi.listOrders()])
-      .then(([gRes, oRes]) => {
-        setGigs(gRes.gigs || []);
-        setOrders(oRes.orders || []);
+    void Promise.all([
+      fetchCollectionWithFallback<ApiGig>(Col.Gigs, [], async () => (await rustApi.listGigs()).gigs || [], 50),
+      fetchCollectionWithFallback<ApiOrder>(Col.Orders, [], async () => (await rustApi.listOrders()).orders || [], 100),
+    ])
+      .then(([gigsRows, ordersRows]) => {
+        setGigs(gigsRows);
+        setOrders(ordersRows);
       })
       .catch(() => {});
   }, []);
@@ -30,9 +37,9 @@ export function DriverGigsPage() {
   return (
     <WorkspaceLayout title="Assigned Vehicle Gigs" roleLabel="Fleet Driver" navItems={DRIVER_NAV}>
       {/* Official Client Handoff Notice per Logikchain_Architecture.md §2 */}
-      <Card className="border-[#BBF7D0] bg-[#ECFDF3]/60 flex flex-wrap items-center justify-between gap-4">
+      <Card className="border-[#FCD9BD] bg-[#FFF6EE]/60 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
-          <div className="flex items-center gap-2 text-sm font-bold text-[#166534]">
+          <div className="flex items-center gap-2 text-sm font-bold text-[#D85604]">
             <DeviceMobile size={18} />
             <span>Official Driver Execution: Android App</span>
           </div>
@@ -63,11 +70,11 @@ export function DriverGigsPage() {
                     key={s}
                     className={`inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-xs ${
                       idx === g.current_stop_index
-                        ? "bg-[#ECFDF3] text-[#166534] font-semibold border border-[#BBF7D0]"
+                        ? "bg-[#FFF6EE] text-[#D85604] font-semibold border border-[#FCD9BD]"
                         : "bg-[#F0F2EF] text-[#141A16]"
                     }`}
                   >
-                    <MapPin size={12} className="text-[#166534]" />
+                    <MapPin size={12} className="text-[#D85604]" />
                     {s}
                   </span>
                 ))}
@@ -318,7 +325,7 @@ export function DriverEarningsPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <Card className="lg:col-span-6 space-y-4">
-          <div className="flex items-center gap-2 text-[#166534]">
+          <div className="flex items-center gap-2 text-[#D85604]">
             <ShieldCheck size={18} />
             <h2 className="text-base font-bold text-[#141A16]">Register Bank / UPI Beneficiary (UC-11 KMS)</h2>
           </div>
@@ -352,7 +359,7 @@ export function DriverEarningsPage() {
         </Card>
 
         <Card className="lg:col-span-6 space-y-4">
-          <div className="flex items-center gap-2 text-[#166534]">
+          <div className="flex items-center gap-2 text-[#D85604]">
             <WarningCircle size={18} />
             <h2 className="text-base font-bold text-[#141A16]">Request Payout Withdrawal (UC-10 Custody Gate)</h2>
           </div>
@@ -372,7 +379,7 @@ export function DriverEarningsPage() {
                 <div>
                   <span className="font-bold text-[#141A16] tabular-nums">{formatMoney(Number(r.gross_amount))}</span>
                   <span className="text-[#526058]"> (Net {formatMoney(Number(r.net_amount))})</span>
-                  {r.utr && <div className="font-mono text-[#166534]">{String(r.utr)}</div>}
+                  {r.utr && <div className="font-mono text-[#D85604]">{String(r.utr)}</div>}
                 </div>
                 <Badge tone={r.status === "SETTLED" ? "accent" : r.status === "QUEUED" ? "info" : "danger"}>{String(r.status)}</Badge>
               </div>
@@ -380,6 +387,14 @@ export function DriverEarningsPage() {
           </div>
         </Card>
       </div>
+    </WorkspaceLayout>
+  );
+}
+
+export function DriverShiftsPage() {
+  return (
+    <WorkspaceLayout title="Shift Management" roleLabel="Fleet Driver" navItems={DRIVER_NAV}>
+      <DriverShiftSchedulePanel />
     </WorkspaceLayout>
   );
 }

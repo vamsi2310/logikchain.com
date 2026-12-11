@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useNavigate } from "react-router-dom";
+import { RecaptchaVerifier } from "firebase/auth";
+import { doc, updateDoc } from "firebase/firestore";
 import {
   ShieldCheck,
   Phone,
@@ -12,100 +14,85 @@ import {
   CheckCircle,
   PaperPlaneRight,
   MapPin,
-  SpeakerHigh,
 } from "@phosphor-icons/react";
 import { PublicLayout, WorkspaceLayout } from "@/ui/Layout";
 import { Badge, Button, Card, ErrorBanner, Input, Select } from "@/ui/primitives";
 import { useSession, roleHome } from "@/state/session";
 import { useToast } from "@/state/toast";
 import { useI18n, LOCALES, type Locale } from "@/state/locale";
-import type { UserRole } from "@/types/domain";
 import { rustApi } from "@/api/microservices";
 import { formatAppError, type FormattedError } from "@/api/errors";
+import { getDb, getFirebaseAuth } from "@/firebase/app";
+import { Col } from "@/data/collections";
+import { queryDocuments, where } from "@/data/firestore";
 import { VILLAGES } from "@/data/domainData";
-import { ROLE_THEMES } from "@/ui/roleTheme";
-import { speakCue } from "@/utils/voice";
 
-const ROLE_OPTIONS: { role: UserRole; label: string; summary: string }[] = [
-  { role: "buyer", label: "Buy Daily Goods (Buyer)", summary: "See today's truck items, order in 2 taps, and pick up with your 6-digit code" },
-  { role: "merchant", label: "Run a Village Shop (PUDO Merchant)", summary: "Hand out customer bags by code and restock staples on 14-day credit" },
-  { role: "supplier", label: "Supply Wholesale Stock (Regional Supplier)", summary: "Load village trucks, approve shop credit limits, and track daily accounts" },
-  { role: "vehicle", label: "Drive Delivery Truck (Fleet Driver)", summary: "Follow your village stops, track cash collected, and claim trip payouts" },
-  { role: "support", label: "Help & Support Desk (Support Ops)", summary: "Approve shop/village requests, fix cash mismatches, and assist callers" },
-];
+const COUNTRY_CODES = [
+  { code: "+91", label: "IN +91" },
+  { code: "+1", label: "US +1" },
+  { code: "+44", label: "UK +44" },
+  { code: "+971", label: "AE +971" },
+  { code: "+65", label: "SG +65" },
+  { code: "+61", label: "AU +61" },
+] as const;
 
 export function LoginPage() {
-  const [searchParams] = useSearchParams();
-  const initialTask = searchParams.get("task");
-  const validInitialRole: UserRole =
-    initialTask === "merchant" || initialTask === "vehicle" || initialTask === "supplier" || initialTask === "support"
-      ? initialTask
-      : "buyer";
-
-  const [phone, setPhone] = useState("+918977848501");
-  const [fullName, setFullName] = useState("Kalyan Chakravarthy");
-  const [villageId, setVillageId] = useState("vil_ongole_01");
-  const [intentRole, setIntentRole] = useState<UserRole>(validInitialRole);
+  const [countryCode, setCountryCode] = useState<string>("+91");
+  const [phone, setPhone] = useState("");
   const [otpSent, setOtpSent] = useState(false);
-  const [otp, setOtp] = useState("123123");
-  const [debugOtpHint, setDebugOtpHint] = useState<string>("123123");
+  const [otp, setOtp] = useState("");
   const [loading, setLoading] = useState(false);
   const [fieldError, setFieldError] = useState("");
   const [apiBanner, setApiBanner] = useState<FormattedError | null>(null);
-  const [villages, setVillages] = useState<Array<{ id: string; name: string; pincode: string }>>(
-    VILLAGES.map((v) => ({ id: v.id, name: v.name, pincode: v.pincode })),
-  );
+  const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
   const nav = useNavigate();
   const { push } = useToast();
-  const { applyServerUser, switchDemoRole } = useSession();
+  const { sendOtp, confirmOtp, refreshProfile } = useSession();
   const { locale, setLocale } = useI18n();
 
   useEffect(() => {
-    void rustApi
-      .getHierarchy()
-      .then((res) => {
-        if (Array.isArray(res.villages) && res.villages.length > 0) {
-          setVillages(
-            res.villages.map((v) => ({
-              id: String(v.id),
-              name: String(v.name),
-              pincode: String(v.pincode || ""),
-            })),
-          );
-        }
-      })
-      .catch(() => {});
+    return () => {
+      recaptchaRef.current?.clear();
+      recaptchaRef.current = null;
+    };
   }, []);
 
   async function handleSendOtp(e: FormEvent) {
     e.preventDefault();
     setFieldError("");
     setApiBanner(null);
-    const normalized = phone.replace(/\s+/g, "");
-    if (!/^\+91[0-9]{10}$/.test(normalized)) {
-      setFieldError("Enter a valid Indian mobile number in +91XXXXXXXXXX format.");
+    const rawDigits = phone.replace(/[\s\-()]/g, "");
+    const ccDigits = countryCode.replace("+", "");
+    const digits = rawDigits.startsWith(countryCode)
+      ? rawDigits.slice(countryCode.length)
+      : rawDigits.startsWith(ccDigits) && rawDigits.length > 10
+        ? rawDigits.slice(ccDigits.length)
+        : rawDigits.replace(/^0+/, "");
+
+    if (countryCode === "+91") {
+      if (!/^[0-9]{10}$/.test(digits)) {
+        setFieldError("Enter a valid 10-digit mobile number.");
+        return;
+      }
+    } else if (!/^[0-9]{7,15}$/.test(digits)) {
+      setFieldError("Enter a valid mobile number.");
       return;
     }
+
+    const fullPhone = `${countryCode}${digits}`;
     setLoading(true);
     try {
-      const res = await rustApi.sendOtp({ phone: normalized });
-      if (res.debugCode) {
-        setDebugOtpHint(res.debugCode);
-        setOtp(res.debugCode);
-      }
+      recaptchaRef.current?.clear();
+      recaptchaRef.current = new RecaptchaVerifier(getFirebaseAuth(), "recaptcha-container", {
+        size: "invisible",
+      });
+      await sendOtp(fullPhone, recaptchaRef.current);
       setOtpSent(true);
-      push("Verification code dispatched via Identity Service (:4001).", "success");
+      push("Verification code dispatched via Firebase Authentication.", "success");
     } catch (err) {
-      const formatted = formatAppError(err, "OTP dispatch");
-      if (formatted.code === "NETWORK_ERROR" || formatted.code === "BAD_GATEWAY" || formatted.code === "TIMEOUT") {
-        setApiBanner({
-          ...formatted,
-          hint: "Identity Service (:4001) is offline — continuing in local demo OTP mode (use 123123 or any 6 digits).",
-        });
-        setOtpSent(true);
-      } else {
-        setApiBanner(formatted);
-      }
+      recaptchaRef.current?.clear();
+      recaptchaRef.current = null;
+      setApiBanner(formatAppError(err, "OTP dispatch"));
     } finally {
       setLoading(false);
     }
@@ -115,7 +102,6 @@ export function LoginPage() {
     e.preventDefault();
     setFieldError("");
     setApiBanner(null);
-    const normalized = phone.replace(/\s+/g, "");
     const code = otp.trim();
     if (!/^[0-9]{6}$/.test(code)) {
       setFieldError("Enter the 6-digit numeric verification code.");
@@ -123,247 +109,147 @@ export function LoginPage() {
     }
     setLoading(true);
     try {
-      const res = await rustApi.verifyOtp({
-        phone: normalized,
-        code,
-        fullName: fullName.trim() || undefined,
-        villageId,
-        role: intentRole,
-      });
-      const userObj = res.user || {
-        user_id: res.userId,
-        phone_number: normalized,
-        display_name: fullName.trim() || "Kalyan Chakravarthy",
-        role: intentRole,
-        village_id: villageId,
-        status: "active",
-      };
-      const profile = applyServerUser(userObj, res.token);
-      push(`Signed in as ${profile.name} (${profile.role}).`, "success");
+      await confirmOtp(code);
+      const profile = await refreshProfile();
+      if (!profile?.role) {
+        setApiBanner({
+          title: "Profile not found",
+          code: "PROFILE_MISSING",
+          message: "Unable to load your account profile. Please try again or contact support.",
+        });
+        return;
+      }
+      push(
+        `Signed in as ${profile.name || "Logikchain User"} (${profile.role}).`,
+        "success",
+      );
       nav(roleHome(profile.role));
     } catch (err) {
       const formatted = formatAppError(err, "OTP verification");
-      if (formatted.code === "NETWORK_ERROR" || formatted.code === "BAD_GATEWAY" || formatted.code === "TIMEOUT") {
-        const digits = normalized.replace(/\D/g, "").slice(-10) || "8977848501";
-        const uid = digits === "8977848501" ? "usr_8977848501" : `usr_${digits}`;
-        const profile = applyServerUser(
-          {
-            user_id: uid,
-            phone_number: normalized,
-            display_name: fullName.trim() || "Kalyan Chakravarthy",
-            role: intentRole,
-            village_id: villageId,
-            status: "active",
-          },
-          `dev-token:${uid}:${intentRole}`,
-        );
-        push("Signed in using offline local session.", "info");
-        nav(roleHome(profile.role));
-      } else {
-        setApiBanner(formatted);
-        setFieldError(formatted.message);
-      }
+      setApiBanner(formatted);
+      setFieldError(formatted.message);
     } finally {
       setLoading(false);
     }
   }
 
-  async function signInAsRole(role: UserRole) {
-    const theme = ROLE_THEMES[role];
-    speakCue(theme.voiceCue[locale] || theme.modeLabel, locale);
-    const profile = await switchDemoRole(role);
-    nav(roleHome(profile.role));
-  }
-
-  const activeTheme = ROLE_THEMES[intentRole];
-
   return (
     <PublicLayout title="Sign in">
-      <section className="mx-auto max-w-5xl px-4 sm:px-6 py-8 sm:py-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        <div className="lg:col-span-6">
-          <Card className="space-y-5">
-            <div className="flex items-start justify-between gap-2">
-              <div className="space-y-1">
-                <Badge tone="accent">Fast Phone Login &middot; No Password Needed</Badge>
-                <h1 className="text-2xl font-bold tracking-tight text-[#141A16]">
-                  Sign in with Mobile Number
-                </h1>
-              </div>
-              <select
-                aria-label="Language"
-                value={locale}
-                onChange={(e) => setLocale(e.target.value as Locale)}
-                className="min-h-[40px] rounded-[10px] border border-[#CBD2C9] bg-white px-2.5 text-xs font-semibold"
-              >
-                {LOCALES.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.endonym}
-                  </option>
-                ))}
-              </select>
-            </div>
+      <section className="mx-auto max-w-md px-4 sm:px-6 py-10 sm:py-14">
+        <Card className="space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="text-xl font-bold tracking-tight text-[#10182C]">Sign in</h1>
+            <select
+              aria-label="Language"
+              value={locale}
+              onChange={(e) => setLocale(e.target.value as Locale)}
+              className="min-h-[38px] rounded-[8px] border border-[#C3CFD9] bg-white px-2.5 text-xs font-semibold text-[#10182C]"
+            >
+              {LOCALES.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.endonym}
+                </option>
+              ))}
+            </select>
+          </div>
 
-            <div className={`rounded-[12px] border p-3 flex items-center gap-3 ${activeTheme.headerBgClass} ${activeTheme.borderClass}`}>
-              <img src={activeTheme.image} alt={activeTheme.taskTitle} className="h-14 w-20 rounded-[8px] object-cover shrink-0 border border-white" />
-              <div className="flex-1 min-w-0">
-                <div className="text-xs font-semibold text-[#526058]">You selected</div>
-                <div className="text-sm font-bold text-[#141A16] truncate">{activeTheme.taskTitle}</div>
-              </div>
-              <button
-                type="button"
-                aria-label="Listen to selected role guide"
-                onClick={() => speakCue(activeTheme.voiceCue[locale], locale, true)}
-                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full border border-[#CBD2C9] bg-white text-[#166534]"
-              >
-                <SpeakerHigh size={18} />
-              </button>
-            </div>
+          {apiBanner && (
+            <ErrorBanner
+              tone="danger"
+              title={apiBanner.title}
+              code={apiBanner.code}
+              message={apiBanner.message}
+              hint={apiBanner.hint}
+              onDismiss={() => setApiBanner(null)}
+            />
+          )}
 
-            <p className="text-sm text-[#526058]">
-              Enter your 10-digit phone number and confirm the 6-digit SMS code to open your account.
-            </p>
-
-            {apiBanner && (
-              <ErrorBanner
-                tone={apiBanner.code === "NETWORK_ERROR" || apiBanner.code === "BAD_GATEWAY" ? "warning" : "danger"}
-                title={apiBanner.title}
-                code={apiBanner.code}
-                message={apiBanner.message}
-                hint={apiBanner.hint}
-                onDismiss={() => setApiBanner(null)}
-              />
-            )}
-
-            {!otpSent ? (
-              <form onSubmit={handleSendOtp} className="space-y-4">
-                <Input
-                  label="Mobile number"
-                  type="tel"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="+91 89778 48501"
-                  error={fieldError}
-                />
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <Input
-                    label="Full name (onboarding)"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Ramesh Kumar"
-                  />
-                  <Select
-                    label="Your Village"
-                    value={villageId}
-                    onChange={(e) => setVillageId(e.target.value)}
+          {!otpSent ? (
+            <form onSubmit={handleSendOtp} className="space-y-3.5">
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="mobile-number" className="text-xs font-semibold text-[#10182C]">
+                  Mobile number
+                </label>
+                <div className="flex gap-2">
+                  <select
+                    aria-label="Country code"
+                    value={countryCode}
+                    onChange={(e) => setCountryCode(e.target.value)}
+                    className="min-h-[44px] shrink-0 rounded-[8px] border border-[#CBD2C9] bg-white px-2.5 text-sm font-semibold text-[#10182C] hover:border-[#9CA8A0]"
                   >
-                    {villages.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.name} ({v.pincode})
+                    {COUNTRY_CODES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.label}
                       </option>
                     ))}
-                  </Select>
-                </div>
-                <Select
-                  label="What job do you want to do?"
-                  value={intentRole}
-                  onChange={(e) => setIntentRole(e.target.value as UserRole)}
-                >
-                  <option value="buyer">Buy Daily Goods (Buyer)</option>
-                  <option value="merchant">Run a Village Shop (PUDO Merchant)</option>
-                  <option value="vehicle">Drive Delivery Truck (Driver)</option>
-                  <option value="supplier">Supply Wholesale Stock (Supplier)</option>
-                </Select>
-                <Button type="submit" size="lg" className="w-full" loading={loading}>
-                  <Phone size={16} />
-                  {loading ? "Sending code..." : "Send OTP"}
-                </Button>
-              </form>
-            ) : (
-              <form onSubmit={handleVerifyOtp} className="space-y-4">
-                <Input
-                  label="6-digit verification code"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={otp}
-                  onChange={(e) => setOtp(e.target.value)}
-                  hint={`Sent to ${phone} (demo code: ${debugOtpHint})`}
-                  error={fieldError}
-                />
-                <div className="flex gap-2">
-                  <Button type="submit" size="lg" className="flex-1" loading={loading}>
-                    {loading ? "Verifying..." : "Verify & continue"}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="lg"
-                    onClick={() => {
-                      setOtpSent(false);
-                      setFieldError("");
-                      setApiBanner(null);
-                    }}
-                  >
-                    Change number
-                  </Button>
-                </div>
-              </form>
-            )}
-          </Card>
-        </div>
-
-        <div className="lg:col-span-6 space-y-4">
-          <div className="space-y-1">
-            <h2 className="text-lg font-bold text-[#141A16]">Instant Picture Login (Demo Mode)</h2>
-            <p className="text-sm text-[#526058]">
-              Tap any picture card to open that workspace right away without entering OTP.
-            </p>
-          </div>
-          <div className="space-y-3">
-            {ROLE_OPTIONS.map((opt) => {
-              const rTheme = ROLE_THEMES[opt.role];
-              return (
-                <button
-                  key={opt.role}
-                  type="button"
-                  onClick={() => void signInAsRole(opt.role)}
-                  className={`w-full text-left rounded-[14px] border-2 p-3 transition-all flex items-center justify-between gap-3.5 min-h-[76px] active:scale-[0.99] ${rTheme.cardSurfaceClass}`}
-                >
-                  <img
-                    src={rTheme.image}
-                    alt={opt.label}
-                    className="h-14 w-20 rounded-[10px] object-cover shrink-0 border border-white"
+                  </select>
+                  <input
+                    id="mobile-number"
+                    type="tel"
+                    inputMode="numeric"
+                    autoComplete="tel-national"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="Enter mobile number"
+                    className={`min-h-[44px] w-full rounded-[8px] border bg-white px-3.5 text-[#10182C] placeholder:text-[#64748B] transition-colors ${
+                      fieldError ? "border-[#B91C1C]" : "border-[#CBD2C9] hover:border-[#9CA8A0]"
+                    }`}
                   />
-                  <div className="space-y-0.5 flex-1 min-w-0">
-                    <div className="text-sm font-bold text-[#141A16]">{opt.label}</div>
-                    <div className="text-xs text-[#526058]">{opt.summary}</div>
-                  </div>
-                  <ArrowRight size={18} weight="bold" className="shrink-0 text-[#166534]" />
-                </button>
-              );
-            })}
-          </div>
-          <div className="text-xs text-[#526058]">
-            Technical monitoring:{" "}
-            <button
-              type="button"
-              onClick={() => nav("/status")}
-              className="font-semibold text-[#166534] hover:underline"
-            >
-              View system health
-            </button>
-          </div>
-        </div>
+                </div>
+                {fieldError && (
+                  <p role="alert" className="text-xs font-medium text-[#B91C1C]">
+                    {fieldError}
+                  </p>
+                )}
+              </div>
+              <Button type="submit" size="lg" className="w-full" loading={loading}>
+                <Phone size={16} />
+                {loading ? "Sending..." : "Send OTP"}
+              </Button>
+            </form>
+          ) : (
+            <form onSubmit={handleVerifyOtp} className="space-y-3.5">
+              <Input
+                label="6-digit code"
+                inputMode="numeric"
+                maxLength={6}
+                value={otp}
+                onChange={(e) => setOtp(e.target.value)}
+                hint={`Sent to ${countryCode} ${phone.trim()}`}
+                error={fieldError}
+              />
+              <div className="flex gap-2">
+                <Button type="submit" size="lg" className="flex-1" loading={loading}>
+                  {loading ? "Verifying..." : "Verify"}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="lg"
+                  onClick={() => {
+                    setOtpSent(false);
+                    setFieldError("");
+                    setApiBanner(null);
+                  }}
+                >
+                  Change
+                </Button>
+              </div>
+            </form>
+          )}
+          <div id="recaptcha-container" />
+        </Card>
       </section>
     </PublicLayout>
   );
 }
 
 export function ProfilePage() {
-  const { profile, role, logout, refreshProfile } = useSession();
+  const { profile, role, logout, updateLocalProfile } = useSession();
   const { locale, setLocale } = useI18n();
   const { push } = useToast();
 
   const [name, setName] = useState(profile?.name || "");
-  const [villageId, setVillageId] = useState(profile?.villageId || "vil_ongole_01");
+  const [villageId, setVillageId] = useState(profile?.villageId || "");
   const [shopDetails, setShopDetails] = useState(profile?.shopDetails || "");
   const [vehicleNumber, setVehicleNumber] = useState(profile?.vehicleNumber || "");
   const [saving, setSaving] = useState(false);
@@ -382,20 +268,70 @@ export function ProfilePage() {
   const [villages, setVillages] = useState<Array<{ id: string; name: string; pincode: string }>>(
     VILLAGES.map((v) => ({ id: v.id, name: v.name, pincode: v.pincode })),
   );
+  const [suppliers, setSuppliers] = useState<Array<{ id: string; name: string }>>([]);
 
   useEffect(() => {
     setName(profile?.name || "");
-    setVillageId(profile?.villageId || "vil_ongole_01");
+    setVillageId(profile?.villageId || "");
     setShopDetails(profile?.shopDetails || "");
     setVehicleNumber(profile?.vehicleNumber || "");
   }, [profile]);
 
   useEffect(() => {
-    void rustApi.getHierarchy().then((r) => {
-      if (Array.isArray(r.villages) && r.villages.length > 0) {
-        setVillages(r.villages.map((v) => ({ id: String(v.id), name: String(v.name), pincode: String(v.pincode || "") })));
-      }
-    }).catch(() => {});
+    void queryDocuments<Record<string, unknown>>(Col.Villages, [], 100)
+      .then((res) => {
+        if (res.rows.length > 0) {
+          setVillages(
+            res.rows.map((v) => ({
+              id: String(v.id || v.villageId || ""),
+              name: String(v.name || ""),
+              pincode: String(v.pincode || ""),
+            })),
+          );
+          return;
+        }
+        return rustApi.getHierarchy().then((r) => {
+          if (Array.isArray(r.villages) && r.villages.length > 0) {
+            setVillages(
+              r.villages.map((v) => ({
+                id: String(v.id),
+                name: String(v.name),
+                pincode: String(v.pincode || ""),
+              })),
+            );
+          }
+        });
+      })
+      .catch(() => {});
+
+    void queryDocuments<Record<string, unknown>>(Col.UserProfiles, [where("role", "==", "supplier")], 100)
+      .then((res) => {
+        if (res.rows.length > 0) {
+          setSuppliers(
+            res.rows
+              .map((s) => ({
+                id: String(s.supplierId || s.supplier_id || s.id || ""),
+                name: String(s.businessName || s.business_name || s.display_name || s.name || s.id || "Supplier"),
+              }))
+              .filter((s) => s.id),
+          );
+          return;
+        }
+        return rustApi.listSuppliers().then((r) => {
+          if (Array.isArray(r.suppliers)) {
+            setSuppliers(
+              r.suppliers
+                .map((s) => ({
+                  id: String(s.supplier_id || s.id || ""),
+                  name: String(s.business_name || s.name || s.supplier_id || s.id || "Supplier"),
+                }))
+                .filter((s) => s.id),
+            );
+          }
+        });
+      })
+      .catch(() => {});
+
     if (profile?.id) {
       void rustApi.getConsentStatus(profile.id).then((c) => {
         setConsentVersion(c.latestConsent ? String(c.latestConsent.terms_version) : null);
@@ -414,15 +350,22 @@ export function ProfilePage() {
     if (!profile?.id) return;
     setSaving(true);
     try {
-      await rustApi.updateUser(profile.id, {
+      const firestorePatch: Record<string, unknown> = {
+        name: name.trim(),
+      };
+      if (villageId) firestorePatch.villageId = villageId;
+      if (shopDetails.trim()) firestorePatch.shopDetails = shopDetails.trim();
+      if (vehicleNumber.trim()) firestorePatch.vehicleNumber = vehicleNumber.trim();
+
+      await updateDoc(doc(getDb(), Col.UserProfiles, profile.id), firestorePatch);
+      updateLocalProfile({
         name: name.trim(),
         villageId,
         locale,
         shopDetails: shopDetails.trim() || undefined,
         vehicleNumber: vehicleNumber.trim() || undefined,
       });
-      await refreshProfile();
-      push("Profile & village preferences saved to Identity Service (:4001).", "success");
+      push("Profile & language preferences saved.", "success");
     } catch (err) {
       push(formatAppError(err, "Save profile").message, "error");
     } finally {
@@ -528,6 +471,14 @@ export function ProfilePage() {
             </div>
 
             <Select label="Assigned village hub" value={villageId} onChange={(e) => setVillageId(e.target.value)}>
+              {!villageId && <option value="">Select village hub</option>}
+              {villageId && !villages.some((v) => v.id === villageId) && (
+                <option value={villageId}>
+                  {VILLAGES.find((v) => v.id === villageId)
+                    ? `${VILLAGES.find((v) => v.id === villageId)!.name} (${VILLAGES.find((v) => v.id === villageId)!.pincode})`
+                    : villageId}
+                </option>
+              )}
               {villages.map((v) => (
                 <option key={v.id} value={v.id}>
                   {v.name} ({v.pincode})
@@ -545,12 +496,25 @@ export function ProfilePage() {
             )}
 
             {role === "vehicle" && (
-              <Input
-                label="Vehicle registration number"
-                value={vehicleNumber}
-                onChange={(e) => setVehicleNumber(e.target.value)}
-                placeholder="AP 27 Z 4821"
-              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Input
+                  label="Vehicle registration number"
+                  value={vehicleNumber}
+                  onChange={(e) => setVehicleNumber(e.target.value)}
+                  placeholder="AP 27 Z 4821"
+                />
+                <Input
+                  label="Associated supplier"
+                  value={
+                    profile?.supplierId
+                      ? suppliers.find((s) => s.id === profile.supplierId)?.name ?? "Assigned supplier"
+                      : "Not assigned"
+                  }
+                  disabled
+                  readOnly
+                  className="bg-[#EDF2F7] text-[#64748B] border-[#DCE4EC] cursor-not-allowed"
+                />
+              </div>
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E2E6E1]">
@@ -569,7 +533,7 @@ export function ProfilePage() {
         <div className="lg:col-span-5 space-y-4">
           <Card className="space-y-3">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-[#166534]">
+              <div className="flex items-center gap-2 text-[#007CB8]">
                 <ShieldCheck size={18} />
                 <h2 className="text-sm font-bold text-[#141A16]">Clickwrap Policy Consent (UC-17)</h2>
               </div>
@@ -585,10 +549,11 @@ export function ProfilePage() {
                 Accept Terms v2.1
               </Button>
             )}
+            <div id="recaptcha-container" />
           </Card>
 
           <Card className="space-y-3">
-            <div className="flex items-center gap-2 text-[#166534]">
+            <div className="flex items-center gap-2 text-[#007CB8]">
               <MapPin size={18} />
               <h2 className="text-sm font-bold text-[#141A16]">Request Unlisted Village (UC-22)</h2>
             </div>
@@ -664,11 +629,22 @@ export function NotificationsPage() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [nRes, cRes] = await Promise.all([
-        rustApi.listNotifications(),
-        rustApi.listConversations(),
+      const fsNotifsPromise = profile?.id
+        ? queryDocuments<Record<string, unknown>>(Col.Notifications, [where("userId", "==", profile.id)], 50)
+            .then((r) => r.rows)
+            .catch(() => [] as Record<string, unknown>[])
+        : Promise.resolve([] as Record<string, unknown>[]);
+
+      const [fsNotifs, cRes] = await Promise.all([
+        fsNotifsPromise,
+        rustApi.listConversations().catch(() => ({ conversations: [], messages: [] })),
       ]);
-      setNotifications(nRes.notifications || []);
+      if (fsNotifs.length > 0) {
+        setNotifications(fsNotifs);
+      } else {
+        const nRes = await rustApi.listNotifications().catch(() => ({ notifications: [] }));
+        setNotifications(nRes.notifications || []);
+      }
       setConversations(cRes.conversations || []);
       setMessages(cRes.messages || []);
       if (cRes.conversations?.[0]?.id && !activeConv) {
@@ -680,7 +656,7 @@ export function NotificationsPage() {
         { id: "n2", title: "Order ORD-2026-8841 ready for pickup", body: "Pickup code 482915", category: "order_status", is_read: 0 },
       ]);
     }
-  }, [activeConv]);
+  }, [activeConv, profile?.id]);
 
   useEffect(() => {
     void loadAll();
@@ -752,7 +728,7 @@ export function NotificationsPage() {
 
         <Card className="lg:col-span-6 space-y-4">
           <div className="flex items-center gap-2">
-            <ChatCircleText size={18} className="text-[#166534]" />
+            <ChatCircleText size={18} className="text-[#007CB8]" />
             <h2 className="text-sm font-bold text-[#141A16]">Corridor Conversations</h2>
           </div>
 
@@ -764,7 +740,7 @@ export function NotificationsPage() {
                 onClick={() => setActiveConv(String(c.id))}
                 className={`rounded-[8px] border px-3 py-1.5 text-xs font-semibold transition-colors ${
                   activeConv === c.id
-                    ? "border-[#166534] bg-[#ECFDF3] text-[#166534]"
+                    ? "border-[#007CB8] bg-[#EBF6FC] text-[#007CB8]"
                     : "border-[#E2E6E1] bg-white text-[#526058]"
                 }`}
               >
@@ -773,7 +749,7 @@ export function NotificationsPage() {
             ))}
           </div>
 
-          <div className="rounded-[10px] border border-[#E2E6E1] bg-[#F7F8F6] p-3 space-y-2.5 max-h-64 overflow-y-auto">
+          <div className="rounded-[10px] border border-[#DCE4EC] bg-[#F5F9FC] p-3 space-y-2.5 max-h-64 overflow-y-auto">
             {activeMessages.length === 0 ? (
               <p className="text-xs text-[#526058]">No messages in this thread yet.</p>
             ) : (

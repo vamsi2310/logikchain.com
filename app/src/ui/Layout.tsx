@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation } from "react-router-dom";
 import {
   Bell,
   List,
@@ -11,19 +11,18 @@ import {
   CheckCircle,
   WarningCircle,
   Info,
-  CaretDown,
   PhoneCall,
   SpeakerHigh,
   SpeakerSlash,
-  ArrowCounterClockwise,
 } from "@phosphor-icons/react";
-import { roleHome, useSession } from "@/state/session";
+import { useSession } from "@/state/session";
 import { useOnline } from "@/state/offline";
 import { useToast } from "@/state/toast";
 import { useI18n, LOCALES, type Locale } from "@/state/locale";
 import { subscribePwa, type PwaUpdate } from "@/pwa";
 import type { UserRole } from "@/types/domain";
-import { ALL_SWITCH_ROLES, ROLE_THEMES } from "@/ui/roleTheme";
+import { ROLE_THEMES } from "@/ui/roleTheme";
+import { VILLAGES } from "@/data/domainData";
 import { isVoiceEnabled, setVoiceEnabled, speakCue } from "@/utils/voice";
 import { Badge, Button } from "./primitives";
 
@@ -36,11 +35,16 @@ export interface NavItem {
 
 export function BrandMark({ to = "/" }: { to?: string }) {
   return (
-    <Link to={to} className="inline-flex items-center gap-2.5 text-[#141A16] no-underline shrink-0">
-      <span className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-[#166534] text-white font-bold text-sm tracking-tight shadow-xs">
-        LC
+    <Link to={to} className="inline-flex items-center gap-2 text-[#10182C] no-underline shrink-0">
+      <img
+        src="/logo-mark.png"
+        alt="Logikchain"
+        className="h-9 w-9 object-contain"
+      />
+      <span className="text-base font-extrabold tracking-tight">
+        <span className="text-[#10182C]">LOGIK</span>
+        <span className="text-[#007CB8]">CHAIN</span>
       </span>
-      <span className="text-base font-bold tracking-tight">Logikchain</span>
     </Link>
   );
 }
@@ -62,9 +66,9 @@ export function ToastViewport() {
           {t.kind === "error" ? (
             <WarningCircle size={18} weight="fill" className="mt-0.5 shrink-0 text-[#B91C1C]" />
           ) : t.kind === "success" ? (
-            <CheckCircle size={18} weight="fill" className="mt-0.5 shrink-0 text-[#166534]" />
+            <CheckCircle size={18} weight="fill" className="mt-0.5 shrink-0 text-[#0C9488]" />
           ) : (
-            <Info size={18} weight="fill" className="mt-0.5 shrink-0 text-[#0369A1]" />
+            <Info size={18} weight="fill" className="mt-0.5 shrink-0 text-[#007CB8]" />
           )}
           <span className="flex-1 leading-snug">{t.text}</span>
           <button
@@ -111,7 +115,7 @@ function HelplineModal({ open, onClose }: { open: boolean; onClose: () => void }
 
         <a
           href="tel:+918001234567"
-          className="flex min-h-[54px] w-full items-center justify-center gap-2.5 rounded-[12px] bg-[#166534] px-5 text-base font-bold text-white hover:bg-[#14532D]"
+          className="flex min-h-[54px] w-full items-center justify-center gap-2.5 rounded-[12px] bg-[#10182C] px-5 text-base font-bold text-white hover:bg-[#1E293B]"
         >
           <PhoneCall size={20} weight="fill" />
           Call Helpline: 1800-123-4567
@@ -143,7 +147,7 @@ function PwaBanner() {
   useEffect(() => subscribePwa(setPwa), []);
   if (!pwa.needRefresh) return null;
   return (
-    <div className="border-b border-[#BBF7D0] bg-[#ECFDF3] px-4 py-2 text-xs text-[#166534] flex items-center justify-between gap-3">
+    <div className="border-b border-[#BAE0F5] bg-[#EBF6FC] px-4 py-2 text-xs text-[#006396] flex items-center justify-between gap-3">
       <span className="font-medium">A new update is ready.</span>
       <Button size="sm" onClick={() => pwa.update()}>
         <ArrowClockwise size={14} />
@@ -169,7 +173,7 @@ export function PublicLayout({
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const { user, role } = useSession();
+  const { user } = useSession();
   const { online } = useOnline();
   const { locale, setLocale, t } = useI18n();
   const offline = !online;
@@ -178,19 +182,8 @@ export function PublicLayout({
     if (title) document.title = `${title} — Logikchain`;
   }, [title]);
 
-  const appHome =
-    role === "merchant"
-      ? "/m/gigs"
-      : role === "vehicle"
-        ? "/d/gigs"
-        : role === "supplier"
-          ? "/s/dashboard"
-          : role === "support"
-            ? "/x/ops"
-            : "/home";
-
   return (
-    <div className="min-h-[100dvh] flex flex-col bg-[#F7F8F6] text-[#141A16]">
+    <div className="min-h-[100dvh] flex flex-col bg-[#F5F9FC] text-[#10182C]">
       <PwaBanner />
       <header className="sticky top-0 z-40 h-16 border-b border-[#E2E6E1] bg-white/95 backdrop-blur-sm">
         <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
@@ -204,8 +197,8 @@ export function PublicLayout({
                 className={({ isActive }) =>
                   `rounded-[10px] px-3.5 py-2 text-sm font-semibold whitespace-nowrap transition-colors ${
                     isActive
-                      ? "bg-[#ECFDF3] text-[#166534]"
-                      : "text-[#526058] hover:bg-[#F0F2EF] hover:text-[#141A16]"
+                      ? "bg-[#EBF6FC] text-[#007CB8]"
+                      : "text-[#475569] hover:bg-[#EDF2F7] hover:text-[#10182C]"
                   }`
                 }
               >
@@ -227,7 +220,7 @@ export function PublicLayout({
               aria-label={t("callHelper")}
               className="hidden sm:inline-flex min-h-[42px] items-center gap-1.5 rounded-[10px] border border-[#CBD2C9] bg-white px-3 text-xs font-semibold text-[#141A16] hover:bg-[#F7F8F6]"
             >
-              <PhoneCall size={15} className="text-[#166534]" />
+              <PhoneCall size={15} className="text-[#007CB8]" />
               <span>{t("callHelper")}</span>
             </button>
             <select
@@ -242,12 +235,14 @@ export function PublicLayout({
                 </option>
               ))}
             </select>
-            <Link
-              to={user ? appHome : "/login"}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-[10px] bg-[#166534] px-4 text-sm font-semibold text-white whitespace-nowrap transition-colors hover:bg-[#14532D] active:scale-[0.98]"
-            >
-              {user ? t("openWorkspace") : t("signIn")}
-            </Link>
+            {!user && (
+              <Link
+                to="/login"
+                className="inline-flex min-h-[44px] items-center justify-center rounded-[10px] bg-[#007CB8] px-4 text-sm font-semibold text-white whitespace-nowrap transition-colors hover:bg-[#006396] active:scale-[0.98]"
+              >
+                {t("signIn")}
+              </Link>
+            )}
             <button
               type="button"
               onClick={() => setMobileOpen((v) => !v)}
@@ -269,7 +264,7 @@ export function PublicLayout({
                 onClick={() => setMobileOpen(false)}
                 className={({ isActive }) =>
                   `block rounded-[10px] px-3.5 py-3 text-sm font-semibold ${
-                    isActive ? "bg-[#ECFDF3] text-[#166534]" : "text-[#526058] hover:bg-[#F0F2EF]"
+                    isActive ? "bg-[#EBF6FC] text-[#007CB8]" : "text-[#475569] hover:bg-[#EDF2F7]"
                   }`
                 }
               >
@@ -282,7 +277,7 @@ export function PublicLayout({
                 setMobileOpen(false);
                 setHelpOpen(true);
               }}
-              className="flex w-full items-center gap-2 rounded-[10px] bg-[#ECFDF3] px-3.5 py-3 text-left text-sm font-semibold text-[#166534]"
+              className="flex w-full items-center gap-2 rounded-[10px] bg-[#EBF6FC] px-3.5 py-3 text-left text-sm font-semibold text-[#007CB8]"
             >
               <PhoneCall size={16} />
               {t("callHelper")}
@@ -311,28 +306,28 @@ export function PublicLayout({
           <div>
             <h4 className="text-xs font-semibold uppercase tracking-wider text-[#526058] mb-3">For Users</h4>
             <ul className="space-y-2 text-sm text-[#141A16]">
-              <li><Link to="/how-it-works" className="hover:text-[#166534]">How It Works</Link></li>
-              <li><Link to="/merchants" className="hover:text-[#166534]">Village Shops</Link></li>
-              <li><Link to="/suppliers" className="hover:text-[#166534]">Wholesale Suppliers</Link></li>
-              <li><Link to="/riders" className="hover:text-[#166534]">Truck Drivers</Link></li>
+              <li><Link to="/how-it-works" className="hover:text-[#007CB8]">How It Works</Link></li>
+              <li><Link to="/merchants" className="hover:text-[#007CB8]">Village Shops</Link></li>
+              <li><Link to="/suppliers" className="hover:text-[#007CB8]">Wholesale Suppliers</Link></li>
+              <li><Link to="/riders" className="hover:text-[#007CB8]">Truck Drivers</Link></li>
             </ul>
           </div>
           <div>
             <h4 className="text-xs font-semibold uppercase tracking-wider text-[#526058] mb-3">Help &amp; Apps</h4>
             <ul className="space-y-2 text-sm text-[#141A16]">
-              <li><Link to="/contact" className="hover:text-[#166534]">Call Helper</Link></li>
-              <li><Link to="/download" className="hover:text-[#166534]">Install Phone App</Link></li>
-              <li><Link to="/status" className="hover:text-[#166534]">System Status</Link></li>
-              <li><Link to="/microservices" className="hover:text-[#166534]">Service Architecture</Link></li>
+              <li><Link to="/contact" className="hover:text-[#007CB8]">Call Helper</Link></li>
+              <li><Link to="/download" className="hover:text-[#007CB8]">Install Phone App</Link></li>
+              <li><Link to="/status" className="hover:text-[#007CB8]">System Status</Link></li>
+              <li><Link to="/microservices" className="hover:text-[#007CB8]">Service Architecture</Link></li>
             </ul>
           </div>
           <div>
             <h4 className="text-xs font-semibold uppercase tracking-wider text-[#526058] mb-3">Safety &amp; Legal</h4>
             <ul className="space-y-2 text-sm text-[#141A16]">
-              <li><Link to="/legal/terms" className="hover:text-[#166534]">Terms of Service</Link></li>
-              <li><Link to="/legal/privacy" className="hover:text-[#166534]">Privacy Policy</Link></li>
-              <li><Link to="/grievance" className="hover:text-[#166534]">Report an Issue</Link></li>
-              <li><Link to="/roadmap" className="hover:text-[#166534]">Platform Roadmap</Link></li>
+              <li><Link to="/legal/terms" className="hover:text-[#007CB8]">Terms of Service</Link></li>
+              <li><Link to="/legal/privacy" className="hover:text-[#007CB8]">Privacy Policy</Link></li>
+              <li><Link to="/grievance" className="hover:text-[#007CB8]">Report an Issue</Link></li>
+              <li><Link to="/roadmap" className="hover:text-[#007CB8]">Platform Roadmap</Link></li>
             </ul>
           </div>
         </div>
@@ -359,23 +354,13 @@ export function WorkspaceLayout({
   actions?: ReactNode;
   children: ReactNode;
 }) {
-  const { profile, role, logout, switchDemoRole } = useSession();
+  const { profile, role, logout } = useSession();
   const { online } = useOnline();
   const { locale, setLocale, t } = useI18n();
-  const { push } = useToast();
-  const navigate = useNavigate();
   const offline = !online;
   const loc = useLocation();
-  const [switcherOpen, setSwitcherOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [voiceOn, setVoiceOn] = useState<boolean>(() => isVoiceEnabled());
-  const [previousRole, setPreviousRole] = useState<UserRole | null>(() => {
-    if (typeof sessionStorage === "undefined") return null;
-    const saved = sessionStorage.getItem("lc_prev_role");
-    return saved === "buyer" || saved === "merchant" || saved === "vehicle" || saved === "supplier" || saved === "support"
-      ? saved
-      : null;
-  });
 
   const inferredRole: UserRole =
     role ||
@@ -397,24 +382,6 @@ export function WorkspaceLayout({
     document.title = `${title} — ${roleLabel} | Logikchain`;
   }, [title, roleLabel]);
 
-  async function handleRoleSwitch(targetRole: UserRole) {
-    if (targetRole === inferredRole) {
-      setSwitcherOpen(false);
-      return;
-    }
-    const prev = inferredRole;
-    if (typeof sessionStorage !== "undefined") {
-      sessionStorage.setItem("lc_prev_role", prev);
-    }
-    setPreviousRole(prev);
-    const nextProfile = await switchDemoRole(targetRole);
-    setSwitcherOpen(false);
-    const nextTheme = ROLE_THEMES[targetRole];
-    speakCue(nextTheme.voiceCue[locale] || nextTheme.modeLabel, locale);
-    push(`Switched to ${nextTheme.modeLabel}.`, "info");
-    navigate(roleHome(nextProfile.role));
-  }
-
   function handleVoiceToggle() {
     const next = !voiceOn;
     setVoiceOn(next);
@@ -426,8 +393,25 @@ export function WorkspaceLayout({
 
   const mobileTabs = navItems.slice(0, 4);
 
+  const roleAccentVars: Record<UserRole, { accent: string; hover: string }> = {
+    buyer: { accent: "#007CB8", hover: "#006396" },
+    merchant: { accent: "#0A7B71", hover: "#085C54" },
+    vehicle: { accent: "#D85604", hover: "#B84602" },
+    supplier: { accent: "#10182C", hover: "#1E293B" },
+    support: { accent: "#334155", hover: "#1E293B" },
+  };
+  const activeVars = roleAccentVars[inferredRole];
+
   return (
-    <div className={`min-h-[100dvh] flex flex-col text-[#141A16] transition-colors duration-300 ${theme.pageBgClass}`}>
+    <div
+      style={
+        {
+          "--accent": activeVars.accent,
+          "--accent-hover": activeVars.hover,
+        } as React.CSSProperties
+      }
+      className={`min-h-[100dvh] flex flex-col text-[#10182C] transition-colors duration-300 ${theme.pageBgClass}`}
+    >
       <PwaBanner />
       <header className={`sticky top-0 z-40 h-16 border-b transition-colors duration-300 ${theme.headerBgClass} ${theme.borderClass}`}>
         <div className="flex h-full items-center justify-between gap-2 px-3 sm:px-5">
@@ -435,18 +419,15 @@ export function WorkspaceLayout({
             <BrandMark to={navItems[0]?.to ?? "/"} />
             {profile?.villageId && (
               <span className="hidden xl:inline-block truncate text-xs font-medium text-[#526058]">
-                {profile.villageId}
+                {VILLAGES.find((v) => v.id === profile.villageId)?.name ?? profile.villageId}
               </span>
             )}
           </div>
 
-          {/* Pattern B: Prominent Center Identity / Mode Switcher Pill */}
+          {/* Current Role Badge (no manual role switching) */}
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setSwitcherOpen(true)}
-              aria-label={`Current mode ${theme.modeLabel}. ${t("switchRolePill")}`}
-              className={`inline-flex min-h-[44px] items-center gap-2 rounded-full border pl-1.5 pr-3 text-xs sm:text-sm font-bold shadow-xs transition-transform active:scale-[0.98] ${theme.pillClass}`}
+            <div
+              className={`inline-flex min-h-[40px] items-center gap-2 rounded-full border pl-1.5 pr-3 text-xs sm:text-sm font-bold shadow-xs ${theme.pillClass}`}
             >
               <img
                 src={theme.image}
@@ -454,33 +435,7 @@ export function WorkspaceLayout({
                 className="h-7 w-7 rounded-full object-cover border border-white/80 bg-white"
               />
               <span className="max-w-[130px] sm:max-w-none truncate">{theme.modeLabel}</span>
-              <span className="hidden sm:inline rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide">
-                {t("switchRolePill")}
-              </span>
-              <CaretDown size={14} weight="bold" />
-            </button>
-
-            {previousRole && previousRole !== inferredRole && (
-              <Button
-                size="sm"
-                variant="secondary"
-                aria-label={`Undo switch back to ${ROLE_THEMES[previousRole].modeLabel}`}
-                onClick={() => {
-                  const target = previousRole;
-                  if (typeof sessionStorage !== "undefined") {
-                    sessionStorage.removeItem("lc_prev_role");
-                  }
-                  setPreviousRole(null);
-                  void switchDemoRole(target).then((next) => {
-                    speakCue(ROLE_THEMES[target].voiceCue[locale], locale);
-                    navigate(roleHome(next.role));
-                  });
-                }}
-              >
-                <ArrowCounterClockwise size={14} />
-                <span className="hidden sm:inline">{t("undoSwitch")}</span>
-              </Button>
-            )}
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -498,7 +453,7 @@ export function WorkspaceLayout({
               onClick={handleVoiceToggle}
               aria-label={voiceOn ? "Voice guide on — tap to mute or hear screen" : "Turn voice guide on"}
               title={voiceOn ? "Voice guide active" : "Turn voice guide on"}
-              className="hidden sm:flex min-h-[42px] min-w-[42px] items-center justify-center rounded-[10px] border border-[#CBD2C9] bg-white text-[#166534] hover:bg-[#F7F8F6]"
+              className="hidden sm:flex min-h-[42px] min-w-[42px] items-center justify-center rounded-[10px] border border-[#CBD2C9] bg-white text-[#10182C] hover:bg-[#F5F9FC]"
             >
               {voiceOn ? <SpeakerHigh size={18} /> : <SpeakerSlash size={18} className="text-[#526058]" />}
             </button>
@@ -508,7 +463,7 @@ export function WorkspaceLayout({
               aria-label={t("callHelper")}
               className="hidden md:inline-flex min-h-[42px] items-center gap-1.5 rounded-[10px] border border-[#CBD2C9] bg-white px-2.5 text-xs font-semibold text-[#141A16] hover:bg-[#F7F8F6]"
             >
-              <PhoneCall size={16} className="text-[#166534]" />
+              <PhoneCall size={16} className="text-[#007CB8]" />
               <span className="hidden xl:inline">{t("callHelper")}</span>
             </button>
             <select
@@ -536,7 +491,7 @@ export function WorkspaceLayout({
               aria-label="Account profile"
               className="flex min-h-[42px] items-center gap-2 rounded-[10px] border border-[#CBD2C9] bg-white px-2.5 text-xs font-semibold text-[#141A16] hover:bg-[#F7F8F6]"
             >
-              <UserCircle size={18} className="text-[#166534]" />
+              <UserCircle size={18} className="text-[#10182C]" />
               <span className="hidden sm:inline max-w-[100px] truncate">
                 {profile?.name || "Account"}
               </span>
@@ -559,13 +514,7 @@ export function WorkspaceLayout({
             <img src={theme.image} alt="" className="h-10 w-10 rounded-[8px] object-cover shrink-0" />
             <div className="min-w-0">
               <div className="text-xs font-bold text-[#141A16] truncate">{roleLabel}</div>
-              <button
-                type="button"
-                onClick={() => setSwitcherOpen(true)}
-                className="text-[11px] font-semibold text-[#166534] hover:underline"
-              >
-                {t("switchRolePill")} &rarr;
-              </button>
+              <div className="text-[11px] text-[#526058] truncate">{theme.modeLabel}</div>
             </div>
           </div>
 
@@ -593,7 +542,7 @@ export function WorkspaceLayout({
             <button
               type="button"
               onClick={() => setHelpOpen(true)}
-              className="flex w-full items-center gap-2 rounded-[10px] bg-[#ECFDF3] px-3 py-2.5 text-left text-xs font-semibold text-[#166534] hover:bg-[#DCFCE7]"
+              className="flex w-full items-center gap-2 rounded-[10px] bg-[#EBF6FC] px-3 py-2.5 text-left text-xs font-semibold text-[#007CB8] hover:bg-[#DCEEF9]"
             >
               <PhoneCall size={15} />
               {t("callHelper")}
@@ -622,7 +571,7 @@ export function WorkspaceLayout({
                   type="button"
                   onClick={() => speakCue(`${title}. ${theme.voiceCue[locale]}`, locale, true)}
                   aria-label="Read screen title aloud"
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-[#CBD2C9] bg-white px-2.5 text-xs font-semibold text-[#166534] hover:bg-[#ECFDF3]"
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-[#CBD2C9] bg-white px-2.5 text-xs font-semibold text-[#10182C] hover:bg-[#EBF6FC]"
                 >
                   <SpeakerHigh size={14} />
                   Listen
@@ -631,7 +580,7 @@ export function WorkspaceLayout({
               <button
                 type="button"
                 onClick={() => setHelpOpen(true)}
-                className="sm:hidden inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#CBD2C9] bg-white px-3 text-xs font-semibold text-[#166534]"
+                className="sm:hidden inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#CBD2C9] bg-white px-3 text-xs font-semibold text-[#007CB8]"
               >
                 <PhoneCall size={14} />
                 {t("callHelper")}
@@ -656,8 +605,9 @@ export function WorkspaceLayout({
               <Link
                 key={item.to}
                 to={item.to}
+                  style={active ? { color: theme.accentHex === "#FC700C" ? "#C85000" : theme.accentHex } : undefined}
                 className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold ${
-                  active ? "text-[#166534]" : "text-[#526058]"
+                  active ? "" : "text-[#475569]"
                 }`}
               >
                 {item.icon}
@@ -667,65 +617,6 @@ export function WorkspaceLayout({
           })}
         </div>
       </nav>
-
-      {/* Pattern B: Photo-Card Role Switcher Modal */}
-      {switcherOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Switch Work Mode"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-        >
-          <div className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-[16px] border border-[#E2E6E1] bg-white p-5 sm:p-6 shadow-xl space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 className="text-xl font-bold text-[#141A16]">What do you want to do now?</h2>
-                <p className="text-sm text-[#526058]">
-                  Tap a picture below. Screen color changes so you always know which job is open.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSwitcherOpen(false)}
-                aria-label="Close mode switcher"
-                className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-[10px] border border-[#E2E6E1] text-[#526058] hover:text-[#141A16]"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {ALL_SWITCH_ROLES.map((rKey) => {
-                const item = ROLE_THEMES[rKey];
-                const isActive = rKey === inferredRole;
-                return (
-                  <button
-                    key={rKey}
-                    type="button"
-                    onClick={() => void handleRoleSwitch(rKey)}
-                    className={`flex items-center gap-3.5 rounded-[12px] border-2 p-3 text-left transition-all min-h-[76px] active:scale-[0.98] ${
-                      isActive ? `${item.headerBgClass} ${item.borderClass} ring-2 ring-[#166534]` : item.cardSurfaceClass
-                    }`}
-                  >
-                    <img
-                      src={item.image}
-                      alt={item.taskTitle}
-                      className="h-16 w-20 rounded-[8px] object-cover shrink-0 border border-white"
-                    />
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-bold text-[#141A16]">{item.taskTitle}</span>
-                        {isActive && <Badge tone="accent">Active</Badge>}
-                      </div>
-                      <div className="text-xs text-[#526058] line-clamp-2">{item.simpleDesc}</div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
 
       <HelplineModal open={helpOpen} onClose={() => setHelpOpen(false)} />
       <ToastViewport />

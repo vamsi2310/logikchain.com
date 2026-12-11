@@ -143,4 +143,19 @@ export async function markNotificationRead(id: string): Promise<void> {
   await updateDoc(doc(getDb(), "Notifications", id), { read: true });
 }
 
+export async function fetchCollectionWithFallback<T>(
+  col: string,
+  constraints: QueryConstraint[],
+  fallback: () => Promise<T[]>,
+  pageSize = 100,
+): Promise<T[]> {
+  try {
+    const res = await queryDocuments<T>(col, constraints, pageSize);
+    if (res.rows.length > 0) return res.rows;
+  } catch {
+    // Fall back to microservice API when Firestore rules or local cache miss
+  }
+  return fallback();
+}
+
 export { where, orderBy, limit };

@@ -793,7 +793,9 @@ export function testRunnerPlugin(): Plugin {
 
             // Execute Playwright test in background
             const startTime = Date.now();
+            const appDir = __dirname;
             const specFilePath = path.resolve(rootDir, targetSuite.specFile);
+            const relSpecFile = path.relative(appDir, specFilePath);
             const testResultsDir = path.resolve(rootDir, "app", "tests", "e2e", "test-results");
 
             console.log(`[TestRunner] Executing Playwright test: ${specFilePath} ${targetSuite.testFilter ? `(-g "${targetSuite.testFilter}")` : ""}`);
@@ -801,8 +803,8 @@ export function testRunnerPlugin(): Plugin {
             const testArgs = [
               "playwright",
               "test",
-              targetSuite.specFile,
-              "--config=app/playwright.config.ts",
+              relSpecFile,
+              "--config=playwright.config.ts",
               "--project=test",
             ];
             if (targetSuite.testFilter) {
@@ -810,7 +812,7 @@ export function testRunnerPlugin(): Plugin {
             }
 
             const child = spawn("npx.cmd", testArgs, {
-              cwd: rootDir,
+              cwd: appDir,
               shell: true,
               env: { ...process.env, CI: "1" },
             });

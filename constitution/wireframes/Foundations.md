@@ -135,6 +135,15 @@ Contrast ratios below are measured against `--surface` (`#FFFFFF`). Body text ne
 
 Dark mode is out of scope for the first release. Tokens are defined as CSS custom properties so a dark palette can be swapped in later without touching component code.
 
+### 4.1 Brand Logo & Role Color System (`LOGIKCHAIN.com`)
+- **Logo Assets**: Transparent-background emblem (`logo-mark.png`) for the navbar (`BrandMark`), favicons, and PWA icons (`192×192`, `512×512`), and full logo with wordmark (`logo.png`) centered on `#F5F9FC` for the launch `SplashScreen`. `apple-touch-icon.png` (`180×180`) uses an opaque `#FFFFFF` background for iOS compatibility.
+- **Role Palette (derived from the brand mark)**:
+  - **Buyers (`CHAIN` text)**: `#007CB8` (hover `#006396`, wash `#EBF6FC`, border `#BAE0F5`). Also serves as the global `--accent`.
+  - **Merchants (Eagle)**: `#0C9488` / `#0A7B71` (wash `#E8F7F5`, border `#AEE3DD`).
+  - **Suppliers (Elephant)**: `#10182C` (hover `#1E293B`, wash `#E9EEF5`, border `#CBD5E1`). Also serves as global `--ink`.
+  - **Drivers (Orange Flash)**: `#FC700C` / `#D85604` — applied with restraint on neutral `#FAFBFD` / `#FFFBF7` surfaces and `#FCD9BD` borders for badges, route markers, and primary driver CTAs so orange never overwhelms the UI.
+  - **Support Ops**: `#334155` (wash `#E8EEF4`, border `#CBD5E1`).
+
 ---
 
 ## 5. Elevation, radius and borders

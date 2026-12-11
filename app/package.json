@@ -17,6 +17,12 @@
     "build:prod": "tsc -b && vite build --mode production",
     "preview": "vite preview --mode development",
     "lint": "tsc -b --pretty false",
+    "test:e2e": "playwright test",
+    "test:e2e:headed": "playwright test --headed",
+    "test:status": "playwright test tests/e2e/pwa/technical/status-services.spec.ts",
+    "test:commerce": "playwright test tests/e2e/pwa/business/usecases-commerce.spec.ts",
+    "test:usecases": "playwright test tests/e2e/pwa/",
+    "test:report": "playwright show-report tests/e2e/playwright-report",
     "deploy:dev": "npm run build:dev && firebase deploy --project dev --only hosting --non-interactive",
     "deploy:test": "npm run build:test && firebase deploy --project test --only hosting --non-interactive",
     "deploy:prod": "npm run build:prod && firebase deploy --project prod --only hosting --non-interactive"
@@ -31,6 +37,7 @@
     "react-router-dom": "^7.3.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.63.0",
     "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",

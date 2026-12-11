@@ -31,6 +31,9 @@ const MerchantWholesalePage = lazy(() =>
 const MerchantCreditPage = lazy(() =>
   import("@/pages/merchant/MerchantPages").then((m) => ({ default: m.MerchantCreditPage })),
 );
+const MerchantSchedulePage = lazy(() =>
+  import("@/pages/merchant/MerchantPages").then((m) => ({ default: m.MerchantSchedulePage })),
+);
 
 const SupplierDashboardPage = lazy(() =>
   import("@/pages/supplier/SupplierPages").then((m) => ({ default: m.SupplierDashboardPage })),
@@ -38,15 +41,30 @@ const SupplierDashboardPage = lazy(() =>
 const SupplierGigsPage = lazy(() =>
   import("@/pages/supplier/SupplierPages").then((m) => ({ default: m.SupplierGigsPage })),
 );
+const SupplierRoutesPage = lazy(() =>
+  import("@/pages/supplier/SupplierPages").then((m) => ({ default: m.SupplierRoutesPage })),
+);
 const SupplierPamphletsPage = lazy(() =>
   import("@/pages/supplier/SupplierPages").then((m) => ({ default: m.SupplierPamphletsPage })),
+);
+const SupplierInventoryPage = lazy(() =>
+  import("@/pages/supplier/SupplierPages").then((m) => ({ default: m.SupplierInventoryPage })),
 );
 const SupplierFinancePage = lazy(() =>
   import("@/pages/supplier/SupplierPages").then((m) => ({ default: m.SupplierFinancePage })),
 );
+const SupplierPartnersPage = lazy(() =>
+  import("@/pages/supplier/SupplierPages").then((m) => ({ default: m.SupplierPartnersPage })),
+);
+const SupplierSchedulePage = lazy(() =>
+  import("@/pages/supplier/SupplierPages").then((m) => ({ default: m.SupplierSchedulePage })),
+);
 
 const DriverGigsPage = lazy(() =>
   import("@/pages/vehicle/DriverPages").then((m) => ({ default: m.DriverGigsPage })),
+);
+const DriverShiftsPage = lazy(() =>
+  import("@/pages/vehicle/DriverPages").then((m) => ({ default: m.DriverShiftsPage })),
 );
 const DriverCustodyPage = lazy(() =>
   import("@/pages/vehicle/DriverPages").then((m) => ({ default: m.DriverCustodyPage })),
@@ -57,6 +75,9 @@ const DriverEarningsPage = lazy(() =>
 
 const SupportOpsPage = lazy(() =>
   import("@/pages/support/SupportPages").then((m) => ({ default: m.SupportOpsPage })),
+);
+const SupportUsersPage = lazy(() =>
+  import("@/pages/support/SupportPages").then((m) => ({ default: m.SupportUsersPage })),
 );
 const SupportCashPage = lazy(() =>
   import("@/pages/support/SupportPages").then((m) => ({ default: m.SupportCashPage })),
@@ -207,6 +228,7 @@ export function App() {
 
         {/* Auth & Shared Account Routes */}
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/signup" element={<Navigate to="/login" replace />} />
         <Route path="/unauthorized" element={<UnauthorizedPage />} />
         <Route path="/profile" element={<AccountGuard><ProfilePage /></AccountGuard>} />
         <Route path="/notifications" element={<AccountGuard><NotificationsPage /></AccountGuard>} />
@@ -224,13 +246,18 @@ export function App() {
         <Route path="/m/orders" element={<Guard app="merchant"><MerchantPickupsPage /></Guard>} />
         <Route path="/m/wholesale" element={<Guard app="merchant"><MerchantWholesalePage /></Guard>} />
         <Route path="/m/credit" element={<Guard app="merchant"><MerchantCreditPage /></Guard>} />
+        <Route path="/m/schedule" element={<Guard app="merchant"><MerchantSchedulePage /></Guard>} />
         <Route path="/m/*" element={<Navigate to="/m/gigs" replace />} />
 
         {/* Supplier Workspace */}
         <Route path="/s" element={<Navigate to="/s/dashboard" replace />} />
         <Route path="/s/dashboard" element={<Guard app="supplier"><SupplierDashboardPage /></Guard>} />
         <Route path="/s/gigs" element={<Guard app="supplier"><SupplierGigsPage /></Guard>} />
+        <Route path="/s/routes" element={<Guard app="supplier"><SupplierRoutesPage /></Guard>} />
+        <Route path="/s/inventory" element={<Guard app="supplier"><SupplierInventoryPage /></Guard>} />
         <Route path="/s/pamphlets" element={<Guard app="supplier"><SupplierPamphletsPage /></Guard>} />
+        <Route path="/s/partners" element={<Guard app="supplier"><SupplierPartnersPage /></Guard>} />
+        <Route path="/s/schedule" element={<Guard app="supplier"><SupplierSchedulePage /></Guard>} />
         <Route path="/s/credit" element={<Guard app="supplier"><SupplierFinancePage defaultTab="credit" /></Guard>} />
         <Route path="/s/finance" element={<Guard app="supplier"><SupplierFinancePage /></Guard>} />
         <Route path="/s/*" element={<Navigate to="/s/dashboard" replace />} />
@@ -238,6 +265,7 @@ export function App() {
         {/* Driver (Vehicle) Read-only Route + Cash Custody & Payouts Workspace */}
         <Route path="/d" element={<Navigate to="/d/gigs" replace />} />
         <Route path="/d/gigs" element={<Guard app="vehicle"><DriverGigsPage /></Guard>} />
+        <Route path="/d/shifts" element={<Guard app="vehicle"><DriverShiftsPage /></Guard>} />
         <Route path="/d/custody" element={<Guard app="vehicle"><DriverCustodyPage /></Guard>} />
         <Route path="/d/earnings" element={<Guard app="vehicle"><DriverEarningsPage /></Guard>} />
         <Route path="/d/*" element={<Navigate to="/d/gigs" replace />} />
@@ -245,6 +273,7 @@ export function App() {
         {/* Support Ops Workspace */}
         <Route path="/x" element={<Navigate to="/x/ops" replace />} />
         <Route path="/x/ops" element={<Guard app="support"><SupportOpsPage /></Guard>} />
+        <Route path="/x/users" element={<Guard app="support"><SupportUsersPage /></Guard>} />
         <Route path="/x/cash" element={<Guard app="support"><SupportCashPage /></Guard>} />
         <Route path="/x/config" element={<Guard app="support"><SupportConfigPage /></Guard>} />
         <Route path="/x/audit" element={<Guard app="support"><SupportAuditPage /></Guard>} />

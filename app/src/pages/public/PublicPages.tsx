@@ -24,42 +24,40 @@ const CARD_I18N: Record<UserRole, { titleKey: string; descKey: string; btnKey: s
     titleKey: "buyGoodsTitle",
     descKey: "buyGoodsDesc",
     btnKey: "buyGoodsBtn",
-    buttonBg: "bg-[#166534] hover:bg-[#14532D] text-white",
+    buttonBg: "bg-[#007CB8] hover:bg-[#006396] text-white",
   },
   merchant: {
     titleKey: "shopTitle",
     descKey: "shopDesc",
     btnKey: "shopBtn",
-    buttonBg: "bg-[#B45309] hover:bg-[#92400E] text-white",
+    buttonBg: "bg-[#0A7B71] hover:bg-[#085C54] text-white",
   },
   vehicle: {
     titleKey: "driverTitle",
     descKey: "driverDesc",
     btnKey: "driverBtn",
-    buttonBg: "bg-[#0369A1] hover:bg-[#075985] text-white",
+    buttonBg: "bg-[#D85604] hover:bg-[#B84602] text-white",
   },
   supplier: {
     titleKey: "supplierTitle",
     descKey: "supplierDesc",
     btnKey: "supplierBtn",
-    buttonBg: "bg-[#0F766E] hover:bg-[#115E59] text-white",
+    buttonBg: "bg-[#10182C] hover:bg-[#1E293B] text-white",
   },
   support: {
     titleKey: "callHelper",
     descKey: "helperBanner",
     btnKey: "callHelper",
-    buttonBg: "bg-[#6D28D9] hover:bg-[#5B21B6] text-white",
+    buttonBg: "bg-[#334155] hover:bg-[#1E293B] text-white",
   },
 };
 
 export function PublicHomePage() {
   const activeGig = GIG_RUNS[0]!;
   const navigate = useNavigate();
-  const { user, role, switchDemoRole } = useSession();
+  const { user, role } = useSession();
   const { locale, setLocale, t } = useI18n();
   const [speaking, setSpeaking] = useState(false);
-
-  const activeWorkspace = role ? roleHome(role) : "/home";
 
   function handleListenGuide() {
     if (speaking) {
@@ -74,12 +72,11 @@ export function PublicHomePage() {
     }
   }
 
-  async function handleTaskCardTap(targetRole: UserRole) {
+  function handleTaskCardTap(targetRole: UserRole) {
     const theme = ROLE_THEMES[targetRole];
     speakCue(theme.voiceCue[locale] || theme.modeLabel, locale);
-    if (user) {
-      const nextProfile = await switchDemoRole(targetRole);
-      navigate(roleHome(nextProfile.role));
+    if (user && role) {
+      navigate(roleHome(role));
       return;
     }
     navigate(`/login?task=${targetRole}`);
@@ -103,8 +100,8 @@ export function PublicHomePage() {
                   }}
                   className={`min-h-[38px] rounded-full border px-3 text-xs font-semibold transition-colors ${
                     locale === loc.id
-                      ? "bg-[#166534] border-[#166534] text-white"
-                      : "bg-[#F7F8F6] border-[#CBD2C9] text-[#141A16] hover:bg-[#ECFDF3]"
+                      ? "bg-[#10182C] border-[#10182C] text-white"
+                      : "bg-[#F5F9FC] border-[#C3CFD9] text-[#10182C] hover:bg-[#EBF6FC]"
                   }`}
                 >
                   {loc.endonym}
@@ -123,18 +120,20 @@ export function PublicHomePage() {
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
-              <Link
-                to={user ? activeWorkspace : "/login"}
-                className="inline-flex min-h-[54px] items-center gap-2.5 rounded-[12px] bg-[#166534] px-6 text-base font-bold text-white whitespace-nowrap shadow-xs transition-colors hover:bg-[#14532D] active:scale-[0.98]"
-              >
-                <span>{user ? t("openWorkspace") : t("startWithPhone")}</span>
-                <ArrowRight size={18} weight="bold" />
-              </Link>
+              {!user && (
+                <Link
+                  to="/login"
+                  className="inline-flex min-h-[54px] items-center gap-2.5 rounded-[12px] bg-[#007CB8] px-6 text-base font-bold text-white whitespace-nowrap shadow-xs transition-colors hover:bg-[#006396] active:scale-[0.98]"
+                >
+                  <span>{t("startWithPhone")}</span>
+                  <ArrowRight size={18} weight="bold" />
+                </Link>
+              )}
 
               <button
                 type="button"
                 onClick={handleListenGuide}
-                className="inline-flex min-h-[54px] items-center gap-2 rounded-[12px] border-2 border-[#CBD2C9] bg-[#FFFBEB] px-5 text-sm font-bold text-[#141A16] whitespace-nowrap transition-colors hover:border-[#B45309] active:scale-[0.98]"
+                className="inline-flex min-h-[54px] items-center gap-2 rounded-[12px] border-2 border-[#C3CFD9] bg-[#FFF8F1] px-5 text-sm font-bold text-[#10182C] whitespace-nowrap transition-colors hover:border-[#FC700C] active:scale-[0.98]"
               >
                 {speaking ? (
                   <>
@@ -143,7 +142,7 @@ export function PublicHomePage() {
                   </>
                 ) : (
                   <>
-                    <SpeakerHigh size={20} weight="fill" className="text-[#B45309]" />
+                    <SpeakerHigh size={20} weight="fill" className="text-[#D85604]" />
                     <span>{t("listenGuide")}</span>
                   </>
                 )}
@@ -151,7 +150,7 @@ export function PublicHomePage() {
 
               <a
                 href="#villages"
-                className="inline-flex min-h-[48px] items-center gap-1.5 px-2 text-sm font-semibold text-[#166534] hover:underline"
+                className="inline-flex min-h-[48px] items-center gap-1.5 px-2 text-sm font-semibold text-[#007CB8] hover:underline"
               >
                 <MapPin size={16} />
                 <span>{t("seeTruckTimes")}</span>
@@ -160,7 +159,7 @@ export function PublicHomePage() {
           </div>
 
           <div className="lg:col-span-5">
-            <Card className="space-y-4 bg-[#F7F8F6] border-[#CBD2C9]">
+            <Card className="space-y-4 bg-[#F5F9FC] border-[#C3CFD9]">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <p className="text-xs font-bold uppercase tracking-wider text-[#526058]">
@@ -180,7 +179,7 @@ export function PublicHomePage() {
                   {activeGig.stops.map((stop) => (
                     <span
                       key={stop}
-                      className="inline-flex items-center gap-1 rounded-[8px] bg-[#ECFDF3] border border-[#BBF7D0] px-2.5 py-1 text-xs font-semibold text-[#166534]"
+                      className="inline-flex items-center gap-1 rounded-[8px] bg-[#EBF6FC] border border-[#BAE0F5] px-2.5 py-1 text-xs font-semibold text-[#006396]"
                     >
                       <MapPin size={12} weight="fill" />
                       {stop}
@@ -194,20 +193,20 @@ export function PublicHomePage() {
                   </div>
                   <div>
                     <div className="text-[#526058]">Truck Space Filled</div>
-                    <div className="text-base font-bold text-[#166534] tabular-nums">{activeGig.loadPercent}% full</div>
+                    <div className="text-base font-bold text-[#007CB8] tabular-nums">{activeGig.loadPercent}% full</div>
                   </div>
                 </div>
               </div>
 
               <div className="flex items-center justify-between text-xs text-[#526058]">
-                <span className="inline-flex items-center gap-1 font-medium text-[#141A16]">
-                  <CheckCircle size={14} weight="fill" className="text-[#166534]" />
+                <span className="inline-flex items-center gap-1 font-medium text-[#10182C]">
+                  <CheckCircle size={14} weight="fill" className="text-[#0C9488]" />
                   Safe 6-digit pickup code
                 </span>
                 <button
                   type="button"
                   onClick={() => void handleTaskCardTap("buyer")}
-                  className="font-bold text-[#166534] hover:underline"
+                  className="font-bold text-[#007CB8] hover:underline"
                 >
                   Order items &rarr;
                 </button>
@@ -303,8 +302,8 @@ export function PublicHomePage() {
               { step: "2", title: t("step2Title"), body: t("step2Body") },
               { step: "3", title: t("step3Title"), body: t("step3Body") },
             ].map((item) => (
-              <div key={item.step} className="rounded-[14px] border border-[#E2E6E1] bg-[#F7F8F6] p-5 space-y-2.5">
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#166534] text-sm font-bold text-white">
+              <div key={item.step} className="rounded-[14px] border border-[#DCE4EC] bg-[#F5F9FC] p-5 space-y-2.5">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#10182C] text-sm font-bold text-white">
                   {item.step}
                 </span>
                 <h3 className="text-base font-bold text-[#141A16]">{item.title}</h3>
@@ -340,23 +339,23 @@ export function PublicHomePage() {
         </Card>
 
         <div className="lg:col-span-5 space-y-4">
-          <Card className="space-y-4 bg-[#ECFDF3]/70 border-[#BBF7D0]">
+          <Card className="space-y-4 bg-[#EBF6FC]/70 border-[#BAE0F5]">
             <div className="space-y-1.5">
               <Badge tone="accent">Free Phone Support</Badge>
-              <h2 className="text-lg font-bold text-[#141A16]">Need Help Using the App?</h2>
-              <p className="text-sm text-[#526058]">
+              <h2 className="text-lg font-bold text-[#10182C]">Need Help Using the App?</h2>
+              <p className="text-sm text-[#475569]">
                 Our Ongole support team can place your order, set up your shop account, or check any cash code in your language.
               </p>
             </div>
             <a
               href="tel:+918001234567"
-              className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-[10px] bg-[#166534] px-5 text-sm font-bold text-white hover:bg-[#14532D]"
+              className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-[10px] bg-[#10182C] px-5 text-sm font-bold text-white hover:bg-[#1E293B]"
             >
               <PhoneCall size={18} weight="fill" />
               Call Helper: 1800-123-4567
             </a>
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
-              <Link to="/login" className="font-bold text-[#166534] hover:underline">
+              <Link to="/login" className="font-bold text-[#007CB8] hover:underline">
                 Go to Sign In &rarr;
               </Link>
               <Link to="/status" className="text-[#526058] hover:text-[#141A16] hover:underline">
@@ -409,15 +408,15 @@ export function PublicInfoPage({
           <div className="flex flex-wrap gap-3 pt-1">
             <Link
               to="/login"
-              className="inline-flex min-h-[48px] items-center gap-2 rounded-[10px] bg-[#166534] px-5 text-sm font-bold text-white hover:bg-[#14532D]"
+              className="inline-flex min-h-[48px] items-center gap-2 rounded-[10px] bg-[#007CB8] px-5 text-sm font-bold text-white hover:bg-[#006396]"
             >
               Start Now <ArrowRight size={16} />
             </Link>
             <a
               href="tel:+918001234567"
-              className="inline-flex min-h-[48px] items-center gap-2 rounded-[10px] border border-[#CBD2C9] bg-white px-5 text-sm font-semibold text-[#141A16] hover:bg-[#F7F8F6]"
+              className="inline-flex min-h-[48px] items-center gap-2 rounded-[10px] border border-[#C3CFD9] bg-white px-5 text-sm font-semibold text-[#10182C] hover:bg-[#F5F9FC]"
             >
-              <PhoneCall size={16} className="text-[#166534]" />
+              <PhoneCall size={16} className="text-[#007CB8]" />
               Call Helper: 1800-123-4567
             </a>
           </div>
@@ -426,7 +425,7 @@ export function PublicInfoPage({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {points.map((pt) => (
             <Card key={pt.heading} className="space-y-2">
-              <div className="flex items-center gap-2 text-[#166534]">
+              <div className="flex items-center gap-2 text-[#007CB8]">
                 <ShieldCheck size={18} />
                 <h2 className="text-base font-bold text-[#141A16]">{pt.heading}</h2>
               </div>

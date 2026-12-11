@@ -215,9 +215,11 @@ Full isolation table, per-playbook allow/forbid, and promotion: `constitution/Lo
 
 ## 6. Request path
 
-**Reads come from Firestore.** Clients enable persistence, honour the TTL rules in the system instructions (static catalogues until pull-to-refresh or app-start; live gigs, orders, and pamphlet stock for ten minutes), and mark stale values `[cached]` as `constitution/wireframes/Patterns.md` requires. Snapshot listeners are unbound when the view unmounts. Chatty listeners on every gig and order document are the bill the platform will actually receive.
+**Reads come from Firestore.** Clients enable `persistentLocalCache` (`persistentMultipleTabManager`), honour the TTL rules in the system instructions (static catalogues until pull-to-refresh or app-start; live gigs, orders, and pamphlet stock for ten minutes), and mark stale values `[cached]` as `constitution/wireframes/Patterns.md` requires. In the PWA, `fetchCollectionWithFallback` (`app/src/data/firestore.ts`) reads directly from Firestore first and falls back to `/v1` only when Firestore is empty or restricted. Snapshot listeners are unbound when the view unmounts.
 
-**Writes that are not money go through the documented path for that field.** `updateUserProfile` is the allow-list for self-service profile edits. `deviceTokens` moves only through `registerDeviceToken`. `role`, `status`, `supplierId`, and `activeSubscriptionId` move only through the functions named in the security-rules commentary.
+**Rust write services flush synchronously to Firestore.** Because clients read directly from Firestore after mutations, Rust write handlers (`orders-service`, `pamphlet-service`, `gigs-service`) call `outbox_worker.flush_batch().await` (after dropping the SQLite connection/transaction) before returning `200`/`201`, eliminating stale read windows and ephemeral container data loss.
+
+**Writes that are not money go through the documented path for that field.** `UserProfiles/{uid}` self-service updates (`name`, `villageId`, `shopDetails`, `vehicleNumber`) write directly to Firestore under `profileSelfServiceKeys()`, while `role`, `status`, `supplierId`, and `activeSubscriptionId` are blocked by both `firestore.rules` (`profileForbiddenKeys()`) and `PATCH /v1/users/:uid` (`identity-service` returns `403 PERMISSION_DENIED` if a non-`support` caller sends `supplierId`/`supplier_id`). `deviceTokens` moves only through `registerDeviceToken`.
 
 **Every sensitive mutation is an API in `constitution/Logikchain_API_Specifications.md`.** The public contract is REST (`GET` / `POST` / `PATCH` / `PUT` / `DELETE` under `/v1`, §0B). The runtime is Firebase Functions 2nd gen (`onCall` or `onRequest` — same handler, same security block). Firestore rules deny client writes on `Orders`, `MerchantOrders`, `Gigs`, cash and credit collections, payment and payout records, `BeneficiaryAccounts`, and `VerificationCodeBatches`. A web SDK that can `set()` a document is not permission to do so.
 
@@ -247,7 +249,9 @@ The PWA may keep IndexedDB for buyer carts, draft forms, and cached reads. `vite
 
 ## 8. Identity, claims, and App Check
 
-One Firebase Auth user. Phone and Google. Custom claims `{ role, status }` are set only by Functions (`createSupplier`, `convertBuyerToRole`, `suspendUser`, `restoreUser`).
+One Firebase Auth user via unified phone OTP sign-in (no separate sign-up flow). Custom claims `{ role, status }` are set only by backend identity/support operations (`createSupplier`, `convertBuyerToRole`, `suspendUser`, `restoreUser`).
+
+**No default-to-buyer fallback during profile resolution.** While `user` is signed in and `profile` is still resolving, `onAuthStateChanged` keeps `boot = "loading"` (unless a verified per-UID cache `lc.profile.<uid>` exists) and route guards (`useAuthGate`, `Guard`) render `<SplashScreen />` instead of defaulting `profile?.role` to `"buyer"` or exposing a `"Go to My Work"` shortcut to `/home`. Returning users with `lc.profile.<uid>` boot immediately while `resolveProfileFromFirebase` revalidates in the background using `getIdTokenResult(false)` (only force-refreshing if claims changed).
 
 Every callable that mutates re-reads `/UserProfiles/{callerId}` and refuses a caller whose status is not `"approved"` with `USER_SUSPENDED`, except the custody carve-out documented on `declareCashHandover` / `confirmCashSettlement`. A client that still holds an hour-old ID token is not a second source of truth.
 

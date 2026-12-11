@@ -33,7 +33,7 @@ Stable IDs per [Navigation.md](Navigation.md). Sub-IDs (`SHR-04.1`) are states o
 | SHR-00   | Shared chrome                         | Header, banner, body, FAB, bottom nav                     |
 | SHR-01   | Splash / auth and claims bootstrap    | Entry point for every launch                              |
 | SHR-01.1 | Session expiry / re-authenticate      | Token refresh failed mid-session                          |
-| SHR-02   | Login / Register                      | Phone or Google; self-register defaults to Buyer          |
+| SHR-02   | Sign in                               | Unified phone OTP with country-code dropdown (`+91` default); no separate sign-up |
 | SHR-03   | Pre-auth language picker              | Reachable before sign-in from SHR-01 and SHR-02           |
 | SHR-04   | OTP verification                      | Firebase Phone Auth                                       |
 | SHR-04.1 | OTP invalid code                      | `auth/invalid-verification-code`, `auth/code-expired`     |
@@ -41,7 +41,7 @@ Stable IDs per [Navigation.md](Navigation.md). Sub-IDs (`SHR-04.1`) are states o
 | SHR-04.3 | OTP resend exhausted                  | Resend budget spent                                       |
 | SHR-05   | Account unauthorized                  | `UserStatus: "unauthorized"`                              |
 | SHR-06   | Role-change splash                    | Custom claims changed since last launch                   |
-| SHR-07   | Profile                               | Opened from header `[👤]`                                 |
+| SHR-07   | Profile                               | Opened from header `[👤]`; driver `Associated supplier` is read-only name |
 | SHR-07.1 | Edit profile                          | `name`, `address`                                         |
 | SHR-07.2 | Logout confirm                        | Bottom sheet                                              |
 | SHR-08   | Notification center                   | Backs the header `[bell n]`                               |

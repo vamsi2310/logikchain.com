@@ -1,0 +1,15 @@
+.git/
+.gitignore
+app/
+constitution/
+docs/
+marketing/
+seed/
+work-management/
+**/node_modules/
+microservices/rust-services/target/
+**/.local-data/
+**/dist/
+**/*.db
+**/*.db-wal
+**/*.db-shm

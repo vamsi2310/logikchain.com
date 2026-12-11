@@ -29,14 +29,14 @@ class RootErrorBoundary extends Component<
   render() {
     if (this.state.error) {
       return (
-        <div className="min-h-[100dvh] flex items-center justify-center bg-[#F7F8F6] p-6 text-[#141A16]">
+        <div className="min-h-[100dvh] flex items-center justify-center bg-[#F5F9FC] p-6 text-[#10182C]">
           <div className="max-w-md w-full rounded-[12px] border border-[#E2E6E1] bg-white p-6 space-y-3">
             <h1 className="text-lg font-bold">Unable to render screen</h1>
             <p className="text-sm text-[#526058]">{this.state.error.message}</p>
             <button
               type="button"
               onClick={() => window.location.assign("/")}
-              className="inline-flex min-h-[40px] items-center rounded-[8px] bg-[#166534] px-4 text-sm font-semibold text-white"
+              className="inline-flex min-h-[40px] items-center rounded-[8px] bg-[#007CB8] px-4 text-sm font-semibold text-white hover:bg-[#006396]"
             >
               Reload app
             </button>

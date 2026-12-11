@@ -96,13 +96,12 @@ impl OutboxWorker {
         let total_count = events.len();
 
         // 2. Stream to Firebase Sync Bridge
-        let endpoint = format!("{}/v1/bridge/outbox", self.bridge_url);
-        let response = self
-            .client
-            .post(&endpoint)
-            .json(&BridgeBatchRequest { events })
-            .send()
-            .await?;
+        let endpoint = format!("{}/v1/bridge/outbox", self.bridge_url.trim_end_matches('/'));
+        let mut req = self.client.post(&endpoint).json(&BridgeBatchRequest { events });
+        if let Some(id_token) = Self::get_cloud_run_id_token(&self.client, &self.bridge_url).await {
+            req = req.bearer_auth(id_token);
+        }
+        let response = req.send().await?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -134,6 +133,30 @@ impl OutboxWorker {
         }
 
         Ok(total_count)
+    }
+
+    async fn get_cloud_run_id_token(client: &reqwest::Client, target_url: &str) -> Option<String> {
+        if !target_url.starts_with("https://") {
+            return None;
+        }
+        let parsed = reqwest::Url::parse(target_url).ok()?;
+        let origin = format!("{}://{}", parsed.scheme(), parsed.host_str()?);
+        let metadata_url = format!(
+            "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience={}",
+            origin
+        );
+        let resp = client
+            .get(&metadata_url)
+            .header("Metadata-Flavor", "Google")
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let token = resp.text().await.ok()?.trim().to_string();
+        if token.is_empty() { None } else { Some(token) }
     }
 }
 

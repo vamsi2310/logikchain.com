@@ -2,7 +2,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::{get, post},
+    routing::{get, patch, post, put},
     Json, Router,
 };
 use chrono::Utc;
@@ -84,8 +84,206 @@ async fn handle_create_gig(
         synced_at: None,
     };
     let _ = insert_outbox_event(&conn, &outbox);
+    drop(conn);
+    let _ = state.outbox_worker.flush_batch().await;
 
     Ok(Json(json!({ "success": true, "gig": { "id": id, "title": title, "status": "open", "price": price } })))
+}
+
+async fn handle_list_routes(State(state): State<AppState>) -> Result<impl IntoResponse, StatusCode> {
+    let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut stmt = conn
+        .prepare("SELECT route_id, supplier_id, name, hub_name, stops_json, status, created_at, updated_at FROM routes ORDER BY updated_at DESC LIMIT 100")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let routes: Vec<serde_json::Value> = stmt
+        .query_map([], |row| {
+            let stops_str: String = row.get(4)?;
+            let stops: serde_json::Value = serde_json::from_str(&stops_str).unwrap_or_else(|_| json!([]));
+            Ok(json!({
+                "id": row.get::<_, String>(0)?,
+                "routeId": row.get::<_, String>(0)?,
+                "supplierId": row.get::<_, Option<String>>(1)?,
+                "name": row.get::<_, String>(2)?,
+                "hubName": row.get::<_, Option<String>>(3)?,
+                "stops": stops,
+                "status": row.get::<_, String>(5)?,
+                "createdAt": row.get::<_, String>(6)?,
+                "updatedAt": row.get::<_, String>(7)?,
+            }))
+        })
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .filter_map(|r| r.ok())
+        .collect();
+    Ok(Json(json!({ "success": true, "routes": routes })))
+}
+
+async fn handle_upsert_route(
+    State(state): State<AppState>,
+    Path(route_id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or(&route_id);
+    let supplier_id = payload.get("supplierId").or_else(|| payload.get("supplier_id")).and_then(|v| v.as_str());
+    let hub_name = payload.get("hubName").and_then(|v| v.as_str());
+    let status = payload.get("status").and_then(|v| v.as_str()).unwrap_or("active");
+    let stops = payload.get("stops").cloned().unwrap_or_else(|| json!([]));
+    let stops_json = serde_json::to_string(&stops).unwrap_or_else(|_| "[]".to_string());
+
+    let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    conn.execute(
+        "INSERT INTO routes (route_id, supplier_id, name, hub_name, stops_json, status, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, datetime('now'), datetime('now'))
+         ON CONFLICT(route_id) DO UPDATE SET
+           supplier_id = COALESCE(excluded.supplier_id, routes.supplier_id),
+           name = excluded.name,
+           hub_name = COALESCE(excluded.hub_name, routes.hub_name),
+           stops_json = excluded.stops_json,
+           status = excluded.status,
+           updated_at = datetime('now')",
+        rusqlite::params![route_id, supplier_id, name, hub_name, stops_json, status],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let route = json!({
+        "id": route_id,
+        "routeId": route_id,
+        "supplierId": supplier_id,
+        "name": name,
+        "hubName": hub_name,
+        "stops": stops,
+        "status": status,
+    });
+    let _ = insert_outbox_event(
+        &conn,
+        &OutboxEvent {
+            id: Uuid::new_v4().to_string(),
+            service: state.service_name.clone(),
+            aggregate_type: "Route".to_string(),
+            aggregate_id: route_id.clone(),
+            operation: "UPSERT".to_string(),
+            payload: route.clone(),
+            firestore_collection: "Routes".to_string(),
+            created_at: Utc::now(),
+            synced_at: None,
+        },
+    );
+    drop(conn);
+    let _ = state.outbox_worker.flush_batch().await;
+    Ok(Json(json!({ "success": true, "route": route })))
+}
+
+async fn update_gig_status_and_fetch(
+    state: &AppState,
+    gig_id: &str,
+    new_status: Option<&str>,
+    driver_id: Option<&str>,
+    extra: serde_json::Value,
+) -> Result<serde_json::Value, StatusCode> {
+    let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if let Some(st) = new_status {
+        conn.execute(
+            "UPDATE gigs SET status = ?1, updated_at = datetime('now') WHERE id = ?2",
+            rusqlite::params![st, gig_id],
+        )
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    if let Some(did) = driver_id {
+        conn.execute(
+            "UPDATE gigs SET driver_id = ?1, updated_at = datetime('now') WHERE id = ?2",
+            rusqlite::params![did, gig_id],
+        )
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    let gig = conn
+        .query_row(
+            "SELECT id, title, pickup_location, dropoff_location, status, driver_id, price, created_at FROM gigs WHERE id = ?1",
+            rusqlite::params![gig_id],
+            |row| {
+                Ok(json!({
+                    "id": row.get::<_, String>(0)?,
+                    "title": row.get::<_, String>(1)?,
+                    "pickupLocation": row.get::<_, String>(2)?,
+                    "dropoffLocation": row.get::<_, String>(3)?,
+                    "status": row.get::<_, String>(4)?,
+                    "driverId": row.get::<_, Option<String>>(5)?,
+                    "price": row.get::<_, f64>(6)?,
+                    "createdAt": row.get::<_, String>(7)?,
+                }))
+            },
+        )
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+
+    let _ = insert_outbox_event(
+        &conn,
+        &OutboxEvent {
+            id: Uuid::new_v4().to_string(),
+            service: state.service_name.clone(),
+            aggregate_type: "Gig".to_string(),
+            aggregate_id: gig_id.to_string(),
+            operation: "UPDATE".to_string(),
+            payload: json!({ "gig": gig, "extra": extra }),
+            firestore_collection: "Gigs".to_string(),
+            created_at: Utc::now(),
+            synced_at: None,
+        },
+    );
+    drop(conn);
+    let _ = state.outbox_worker.flush_batch().await;
+    Ok(gig)
+}
+
+async fn handle_update_gig(
+    State(state): State<AppState>,
+    Path(gig_id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let status = payload.get("status").and_then(|v| v.as_str());
+    let driver_id = payload.get("driverId").or_else(|| payload.get("driver_id")).and_then(|v| v.as_str());
+    let gig = update_gig_status_and_fetch(&state, &gig_id, status, driver_id, payload).await?;
+    Ok(Json(json!({ "success": true, "gig": gig })))
+}
+
+async fn handle_gig_action(
+    State(state): State<AppState>,
+    Path(gig_action): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let (gig_id, action) = match gig_action.rsplit_once(':') {
+        Some((id, act)) => (id, act),
+        None => return Err(StatusCode::NOT_FOUND),
+    };
+    let next_status = match action {
+        "acknowledge" => "acknowledged",
+        "start" => "in_transit",
+        "complete" => "completed",
+        "suspend" => "suspended",
+        _ => return Err(StatusCode::NOT_FOUND),
+    };
+    let gig = update_gig_status_and_fetch(&state, gig_id, Some(next_status), None, payload).await?;
+    Ok(Json(json!({
+        "success": true,
+        "departureCleared": action == "start",
+        "gig": gig,
+    })))
+}
+
+async fn handle_stop_progress(
+    State(state): State<AppState>,
+    Path(gig_id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let gig = update_gig_status_and_fetch(&state, &gig_id, Some("in_transit"), None, payload).await?;
+    Ok(Json(json!({ "success": true, "gig": gig })))
+}
+
+async fn handle_reassign_driver(
+    State(state): State<AppState>,
+    Path(gig_id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let driver_id = payload.get("driverId").or_else(|| payload.get("driver_id")).and_then(|v| v.as_str());
+    let gig = update_gig_status_and_fetch(&state, &gig_id, None, driver_id, payload).await?;
+    Ok(Json(json!({ "success": true, "gig": gig })))
 }
 
 
@@ -196,7 +394,29 @@ async fn main() -> anyhow::Result<()> {
     {
         let conn = pool.get()?;
         ensure_outbox_schema(&conn)?;
-        conn.execute_batch("       CREATE TABLE IF NOT EXISTS gigs (         id TEXT PRIMARY KEY,         title TEXT NOT NULL,         pickup_location TEXT NOT NULL,         dropoff_location TEXT NOT NULL,         status TEXT NOT NULL DEFAULT 'open',         driver_id TEXT,         price REAL NOT NULL,         created_at TEXT NOT NULL DEFAULT (datetime('now')),         updated_at TEXT NOT NULL DEFAULT (datetime('now'))       );     ")?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS gigs (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                pickup_location TEXT NOT NULL,
+                dropoff_location TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',
+                driver_id TEXT,
+                price REAL NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE TABLE IF NOT EXISTS routes (
+                route_id TEXT PRIMARY KEY,
+                supplier_id TEXT,
+                name TEXT NOT NULL,
+                hub_name TEXT,
+                stops_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );",
+        )?;
     }
 
     let outbox_worker = Arc::new(OutboxWorker::new(
@@ -220,7 +440,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/sync/trigger", post(handle_sync_trigger))
         .route("/internal/sync-inbound", post(handle_inbound_sync))
         
+        .route("/v1/routes", get(handle_list_routes))
+        .route("/v1/routes/:route_id", put(handle_upsert_route))
+        .route("/routes", get(handle_list_routes))
+        .route("/routes/:route_id", put(handle_upsert_route))
         .route("/v1/gigs", get(handle_list_gigs).post(handle_create_gig))
+        .route("/v1/gigs/:gig_id", patch(handle_update_gig).post(handle_gig_action))
+        .route("/v1/gigs/:gig_id/stop-progress", patch(handle_stop_progress))
+        .route("/v1/gigs/:gig_id/driver", patch(handle_reassign_driver))
         .route("/gigs", get(handle_list_gigs).post(handle_create_gig))
     
         .layer(CorsLayer::permissive())

@@ -25,6 +25,8 @@ import { useSession } from "@/state/session";
 import { useI18n } from "@/state/locale";
 import { rustApi, type ApiGig, type ApiOrder, type ApiSku } from "@/api/microservices";
 import { formatAppError, type FormattedError } from "@/api/errors";
+import { Col } from "@/data/collections";
+import { fetchCollectionWithFallback } from "@/data/firestore";
 
 const BUYER_NAV: NavItem[] = [
   { to: "/home", label: "Truck Feed", icon: <ShoppingBag size={18} />, end: true },
@@ -83,14 +85,35 @@ export function BuyerHomePage() {
 
   const loadFeed = useCallback(async (targetVillage: string) => {
     try {
-      const [hRes, svcRes, gigRes, pamRes] = await Promise.all([
-        rustApi.getHierarchy(),
-        rustApi.checkVillageServiceability(targetVillage),
-        rustApi.listGigs({ villageId: targetVillage }),
-        rustApi.pamphletFeed({ villageId: targetVillage }),
+      const [villagesRows, svcRes, gigsRows, skusRows] = await Promise.all([
+        fetchCollectionWithFallback<Record<string, unknown>>(
+          Col.Villages,
+          [],
+          async () => (await rustApi.getHierarchy()).villages || [],
+          100,
+        ),
+        rustApi.checkVillageServiceability(targetVillage).catch(() => null),
+        fetchCollectionWithFallback<ApiGig>(
+          Col.Gigs,
+          [],
+          async () => (await rustApi.listGigs({ villageId: targetVillage })).gigs || [],
+          50,
+        ),
+        fetchCollectionWithFallback<ApiSku>(
+          Col.Products,
+          [],
+          async () => (await rustApi.pamphletFeed({ villageId: targetVillage })).skus || [],
+          100,
+        ),
       ]);
-      if (hRes.villages?.length) {
-        setVillages(hRes.villages.map((v) => ({ id: String(v.id), name: String(v.name), pincode: String(v.pincode || "") })));
+      if (villagesRows.length > 0) {
+        setVillages(
+          villagesRows.map((v) => ({
+            id: String(v.id || v.villageId || ""),
+            name: String(v.name || ""),
+            pincode: String(v.pincode || ""),
+          })),
+        );
       }
       if (svcRes) {
         const firstMerch = svcRes.merchants?.[0];
@@ -113,8 +136,8 @@ export function BuyerHomePage() {
           }),
         );
       }
-      if (gigRes.gigs?.length) setGigs(gigRes.gigs);
-      if (pamRes.skus?.length) setSkus(pamRes.skus);
+      if (gigsRows.length > 0) setGigs(gigsRows);
+      if (skusRows.length > 0) setSkus(skusRows);
     } catch {
       // Fallback to seeded domain data cleanly
     }
@@ -167,25 +190,25 @@ export function BuyerHomePage() {
       actions={
         <Link
           to="/cart"
-          className="inline-flex min-h-[44px] items-center gap-2 rounded-[10px] bg-[#166534] px-4 text-xs font-bold text-white whitespace-nowrap hover:bg-[#14532D]"
+          className="inline-flex min-h-[44px] items-center gap-2 rounded-[10px] bg-[#007CB8] px-4 text-xs font-bold text-white whitespace-nowrap hover:bg-[#006396]"
         >
           <ShoppingCart size={16} />
           <span className="tabular-nums">{t("cart")} ({totalItems})</span>
         </Link>
       }
     >
-      <div className="rounded-[12px] border border-[#BBF7D0] bg-white px-4 py-2.5 text-xs font-medium text-[#141A16] flex flex-wrap items-center justify-between gap-2">
+      <div className="rounded-[12px] border border-[#BAE0F5] bg-white px-4 py-2.5 text-xs font-medium text-[#141A16] flex flex-wrap items-center justify-between gap-2">
         <span>Easy steps: <strong>1. Add items below</strong> &rarr; <strong>2. Open Cart</strong> &rarr; <strong>3. Collect with 6-digit code</strong></span>
-        <Link to="/orders" className="font-bold text-[#166534] hover:underline">
+        <Link to="/orders" className="font-bold text-[#007CB8] hover:underline">
           View My Orders &rarr;
         </Link>
       </div>
 
-      <Card className={serviceInfo.serviceable ? "bg-[#ECFDF3]/60 border-[#BBF7D0]" : "bg-[#FEF3C7]/60 border-[#FDE68A]"}>
+      <Card className={serviceInfo.serviceable ? "bg-[#EBF6FC]/60 border-[#BAE0F5]" : "bg-[#FEF3C7]/60 border-[#FDE68A]"}>
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <Truck size={18} className="text-[#166534]" />
+              <Truck size={18} className="text-[#007CB8]" />
               <span className="text-sm font-bold text-[#141A16]">
                 {activeGig ? activeGig.title : GIG_RUNS[0]!.routeName}
               </span>
@@ -213,7 +236,7 @@ export function BuyerHomePage() {
               id="buyer-village"
               value={villageId}
               onChange={(e) => handleVillageChange(e.target.value)}
-              className="min-h-[38px] rounded-[8px] border border-[#BBF7D0] bg-white px-2.5 text-xs font-semibold text-[#141A16]"
+              className="min-h-[38px] rounded-[8px] border border-[#BAE0F5] bg-white px-2.5 text-xs font-semibold text-[#141A16]"
             >
               {villages.map((v) => (
                 <option key={v.id} value={v.id}>
@@ -234,7 +257,7 @@ export function BuyerHomePage() {
               onClick={() => setCategory(cat)}
               className={`min-h-[36px] rounded-full border px-3.5 text-xs font-semibold transition-colors ${
                 category === cat
-                  ? "border-[#166534] bg-[#166534] text-white"
+                  ? "border-[#007CB8] bg-[#007CB8] text-white"
                   : "border-[#E2E6E1] bg-white text-[#526058] hover:text-[#141A16]"
               }`}
             >
@@ -260,7 +283,7 @@ export function BuyerHomePage() {
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <Badge tone="neutral">{sku.category}</Badge>
-                  <span className="text-xs font-semibold text-[#166534] tabular-nums">
+                  <span className="text-xs font-semibold text-[#007CB8] tabular-nums">
                     {sku.availableQty} on truck
                   </span>
                 </div>
@@ -289,21 +312,21 @@ export function BuyerHomePage() {
                   {sku.availableQty <= 0 ? "Out of truck stock" : t("addToOrder")}
                 </Button>
               ) : (
-                <div className="flex items-center justify-between rounded-[8px] border border-[#166534] bg-[#ECFDF3] px-2 py-1">
+                <div className="flex items-center justify-between rounded-[8px] border border-[#007CB8] bg-[#EBF6FC] px-2 py-1">
                   <button
                     type="button"
                     aria-label={`Decrease ${sku.name}`}
                     onClick={() => updateQty(sku.skuId, -1, sku.name, sku.availableQty)}
-                    className="flex h-9 w-9 items-center justify-center rounded-[6px] text-[#166534] hover:bg-white"
+                    className="flex h-9 w-9 items-center justify-center rounded-[6px] text-[#007CB8] hover:bg-white"
                   >
                     <Minus size={16} />
                   </button>
-                  <span className="text-sm font-bold text-[#166534] tabular-nums">{qty}</span>
+                  <span className="text-sm font-bold text-[#007CB8] tabular-nums">{qty}</span>
                   <button
                     type="button"
                     aria-label={`Increase ${sku.name}`}
                     onClick={() => updateQty(sku.skuId, 1, sku.name, sku.availableQty)}
-                    className="flex h-9 w-9 items-center justify-center rounded-[6px] text-[#166534] hover:bg-white"
+                    className="flex h-9 w-9 items-center justify-center rounded-[6px] text-[#007CB8] hover:bg-white"
                   >
                     <Plus size={16} />
                   </button>
@@ -458,13 +481,13 @@ export function BuyerCartPage() {
       )}
 
       {upiModal ? (
-        <Card className="max-w-lg mx-auto space-y-4 border-[#BBF7D0]">
+        <Card className="max-w-lg mx-auto space-y-4 border-[#BAE0F5]">
           <div className="flex items-center justify-between">
             <Badge tone="accent">UC-05 · Dynamic UPI QR Intent</Badge>
             <span className="text-xs font-mono text-[#526058]">{upiModal.intentId}</span>
           </div>
           <div className="flex items-center gap-4 rounded-[10px] border border-[#E2E6E1] bg-[#F7F8F6] p-4">
-            <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-[8px] border border-[#CBD2C9] bg-white text-[#166534]">
+            <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-[8px] border border-[#CBD2C9] bg-white text-[#007CB8]">
               <QrCode size={52} />
             </div>
             <div className="space-y-1 min-w-0">
@@ -493,7 +516,7 @@ export function BuyerCartPage() {
           action={
             <Link
               to="/home"
-              className="inline-flex min-h-[42px] items-center rounded-[8px] bg-[#166534] px-4 text-sm font-semibold text-white"
+              className="inline-flex min-h-[42px] items-center rounded-[8px] bg-[#007CB8] px-4 text-sm font-semibold text-white"
             >
               Browse truck feed
             </Link>
@@ -521,7 +544,7 @@ export function BuyerCartPage() {
             <div className="space-y-2">
               <h2 className="text-base font-bold text-[#141A16]">Fulfillment &amp; Payment</h2>
               <div className="flex items-center gap-2 text-xs text-[#526058]">
-                <MapPin size={15} className="text-[#166534]" />
+                <MapPin size={15} className="text-[#007CB8]" />
                 <span>{pudo.merchantName || "Sri Lakshmi Kirana & PUDO"}</span>
               </div>
             </div>
@@ -534,7 +557,7 @@ export function BuyerCartPage() {
                   onClick={() => setFulfillmentMode("merchant_pickup")}
                   className={`min-h-[46px] rounded-[8px] border px-3 py-2 text-left text-xs font-semibold transition-colors ${
                     fulfillmentMode === "merchant_pickup"
-                      ? "border-[#166534] bg-[#ECFDF3] text-[#166534]"
+                      ? "border-[#007CB8] bg-[#EBF6FC] text-[#007CB8]"
                       : "border-[#CBD2C9] bg-white text-[#526058]"
                   }`}
                 >
@@ -550,7 +573,7 @@ export function BuyerCartPage() {
                   onClick={() => setFulfillmentMode("merchant_home_delivery")}
                   className={`min-h-[46px] rounded-[8px] border px-3 py-2 text-left text-xs font-semibold transition-colors ${
                     fulfillmentMode === "merchant_home_delivery"
-                      ? "border-[#166534] bg-[#ECFDF3] text-[#166534]"
+                      ? "border-[#007CB8] bg-[#EBF6FC] text-[#007CB8]"
                       : "border-[#CBD2C9] bg-white text-[#526058]"
                   }`}
                 >
@@ -578,7 +601,7 @@ export function BuyerCartPage() {
                     onClick={() => setPaymentMode(m.id)}
                     className={`min-h-[42px] rounded-[8px] border px-3 text-xs font-semibold transition-colors ${
                       paymentMode === m.id
-                        ? "border-[#166534] bg-[#ECFDF3] text-[#166534]"
+                        ? "border-[#007CB8] bg-[#EBF6FC] text-[#007CB8]"
                         : "border-[#CBD2C9] bg-white text-[#526058]"
                     }`}
                   >
@@ -686,7 +709,7 @@ export function BuyerOrdersPage() {
                 </span>
                 <Link
                   to={`/orders/${o.order_id}`}
-                  className="text-xs font-semibold text-[#166534] hover:underline"
+                  className="text-xs font-semibold text-[#007CB8] hover:underline"
                 >
                   Track, invoice &amp; pickup code &rarr;
                 </Link>
@@ -765,7 +788,7 @@ export function BuyerOrderDetailPage() {
         />
         <Link
           to="/orders"
-          className="inline-flex min-h-[40px] items-center rounded-[8px] bg-[#166534] px-4 text-sm font-semibold text-white"
+          className="inline-flex min-h-[40px] items-center rounded-[8px] bg-[#007CB8] px-4 text-sm font-semibold text-white"
         >
           Back to orders
         </Link>

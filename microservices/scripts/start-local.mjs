@@ -1,10 +1,8 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
 const rootDir = path.resolve(import.meta.dirname, "..");
-const localDataDir = path.join(rootDir, ".local-data");
-fs.mkdirSync(localDataDir, { recursive: true });
 
 function loadEnvFile(filePath) {
   const parsed = {};
@@ -25,12 +23,6 @@ function loadEnvFile(filePath) {
 }
 
 const dotEnvDev = loadEnvFile(path.join(rootDir, ".env.development"));
-
-const forceNodeMesh = process.argv.includes("--node-mesh");
-const hasCargo =
-  !forceNodeMesh &&
-  spawnSync("cargo", ["--version"], { stdio: "ignore", shell: true }).status === 0;
-
 const children = [];
 
 function launch(name, command, args, cwd, env = {}) {
@@ -49,59 +41,37 @@ function launch(name, command, args, cwd, env = {}) {
   return child;
 }
 
-const commonLocalEnv = {
-  NODE_ENV: "development",
-  LOCAL_NO_FIREBASE: "true",
-  DISABLE_FIREBASE: "true",
-  ENFORCE_APP_CHECK: "false",
-  LOCAL_DATA_DIR: localDataDir,
-  LOCAL_OUTBOX_LOG_PATH: path.join(localDataDir, "bridge-outbox.jsonl"),
-  FIREBASE_BRIDGE_URL: "http://127.0.0.1:4050",
-  SYNC_INTERVAL_MS: "2500",
+const commonFirebaseEnv = {
+  NODE_ENV: dotEnvDev.NODE_ENV || "development",
+  LOCAL_NO_FIREBASE: "false",
+  DISABLE_FIREBASE: "false",
+  ENFORCE_APP_CHECK: dotEnvDev.ENFORCE_APP_CHECK || "false",
+  FIREBASE_BRIDGE_URL: dotEnvDev.FIREBASE_BRIDGE_URL || "http://127.0.0.1:4050",
+  SYNC_INTERVAL_MS: dotEnvDev.SYNC_INTERVAL_MS || "2500",
 };
 
-console.log("[start-local] Starting Logikchain microservices locally (NO Docker, NO Firebase)...");
-console.log(`[start-local] SQLite WAL data directory: ${localDataDir}`);
+const projectId =
+  dotEnvDev.FIREBASE_PROJECT_ID ||
+  dotEnvDev.GCLOUD_PROJECT ||
+  process.env.FIREBASE_PROJECT_ID ||
+  "logikchain-com";
 
-// 1. Local No-Firebase Sync Bridge (:4050)
+console.log(`[start-local] Starting Logikchain microservices connected to Firebase (${projectId}) — NO local database...`);
+
+// 1. Firebase Sync Bridge (:4050) in live Firebase mode
 launch("firebase-bridge", "node", ["services/firebase-bridge/dist/index.js"], rootDir, {
-  ...commonLocalEnv,
+  ...commonFirebaseEnv,
   PORT: "4050",
-  ENABLE_INBOUND_LISTENERS: "false",
+  ENABLE_INBOUND_LISTENERS: "true",
 });
 
-// 2. Domain Microservices (:4001 - :4012)
-if (hasCargo) {
-  console.log("[start-local] Cargo detected — launching native Rust Axum binaries...");
-  const rustServices = [
-    ["identity-service", 4001, "identity.db"],
-    ["orders-service", 4002, "orders.db"],
-    ["gigs-service", 4003, "gigs.db"],
-    ["pamphlet-service", 4004, "pamphlet.db"],
-    ["payments-service", 4005, "payments.db"],
-    ["payouts-service", 4006, "payouts.db"],
-    ["cash-service", 4007, "cash.db"],
-    ["credit-service", 4008, "credit.db"],
-    ["finance-service", 4009, "finance.db"],
-    ["config-service", 4010, "config.db"],
-    ["governance-service", 4011, "governance.db"],
-    ["social-connect-service", 4012, "socialConnect.db"],
-  ];
-  for (const [svc, port, dbFile] of rustServices) {
-    launch(svc, "cargo", ["run", "--bin", svc], path.join(rootDir, "rust-services"), {
-      ...commonLocalEnv,
-      PORT: String(port),
-      DATABASE_PATH: path.join(localDataDir, dbFile),
-    });
-  }
-} else {
-  console.log("[start-local] Cargo not on PATH — launching Node 24 SQLite WAL local microservice mesh (:4001-:4012)...");
-  launch("local-mesh", "node", ["services/local-mesh/server.mjs"], rootDir, commonLocalEnv);
-}
+// 2. Domain Microservices (:4001 - :4012) backed directly by Cloud Firestore
+console.log("[start-local] Launching Cloud Firestore-backed microservice mesh (:4001-:4012)...");
+launch("firestore-mesh", "node", ["services/local-mesh/server.mjs"], rootDir, commonFirebaseEnv);
 
 // 3. API Gateway (:8080)
 launch("gateway", "node", ["services/gateway/dist/index.js"], rootDir, {
-  ...commonLocalEnv,
+  ...commonFirebaseEnv,
   PORT: "8080",
   IDENTITY_SERVICE_URL: "http://127.0.0.1:4001",
   ORDERS_SERVICE_URL: "http://127.0.0.1:4002",
@@ -120,7 +90,7 @@ launch("gateway", "node", ["services/gateway/dist/index.js"], rootDir, {
 console.log("[start-local] Gateway: http://localhost:8080/health  |  Cluster: http://localhost:8080/health/services");
 
 function shutdown() {
-  console.log("\n[start-local] Stopping local microservices...");
+  console.log("\n[start-local] Stopping microservices...");
   for (const child of children) {
     try {
       child.kill();

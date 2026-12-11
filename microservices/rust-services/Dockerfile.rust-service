@@ -1,21 +1,33 @@
 # syntax=docker/dockerfile:1.4
-# Multi-stage production build for Rust microservices with embedded SQLite
-FROM rust:alpine AS builder
-
+# Multi-stage production build for Rust microservices with cargo-chef dependency caching
+FROM rust:alpine AS chef
 WORKDIR /usr/src/app
+RUN apk add --no-cache musl-dev sqlite-dev pkgconfig openssl-dev \
+    && cargo install cargo-chef --locked
 
-# Install native compilation dependencies
-RUN apk add --no-cache musl-dev sqlite-dev pkgconfig openssl-dev
+FROM chef AS planner
+COPY Cargo.toml Cargo.lock* ./
+COPY crates ./crates/
+COPY services ./services/
+RUN cargo chef prepare --recipe-path recipe.json
 
-# Copy workspace manifests and source code
+FROM chef AS builder
+COPY --from=planner /usr/src/app/recipe.json recipe.json
+# Cached layer: only rebuilds when Cargo.toml / Cargo.lock dependencies change
+RUN cargo chef cook --release --recipe-path recipe.json
+
 COPY Cargo.toml Cargo.lock* ./
 COPY crates ./crates/
 COPY services ./services/
 
-# Compile all workspace binaries in release mode (cached once for all services)
-RUN cargo build --release
+ARG BUILD_TARGET=all
+RUN if [ "$BUILD_TARGET" = "all" ]; then \
+      cargo build --release; \
+    else \
+      cargo build --release -p "$BUILD_TARGET"; \
+    fi
 
-# Stage 2: Ultra-lightweight production runner (~18MB total image)
+# Ultra-lightweight production runner (~18MB total image)
 FROM alpine:3.20 AS runner
 
 RUN apk add --no-cache ca-certificates sqlite-libs tzdata curl
@@ -24,9 +36,10 @@ RUN apk add --no-cache ca-certificates sqlite-libs tzdata curl
 RUN mkdir -p /data && chmod 0755 /data
 
 ARG SERVICE_NAME=orders-service
+ARG PORT=4002
 COPY --from=builder /usr/src/app/target/release/${SERVICE_NAME} /usr/local/bin/microservice
 
-ENV PORT=4002
+ENV PORT=${PORT}
 ENV DATABASE_PATH=/data/${SERVICE_NAME}.db
 ENV FIREBASE_BRIDGE_URL=http://firebase-bridge:4050
 ENV SYNC_INTERVAL_MS=2000

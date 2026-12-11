@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { ShieldCheck, CurrencyInr, GlobeHemisphereEast, Scales, CheckCircle, WarningCircle } from "@phosphor-icons/react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
+import { ShieldCheck, CurrencyInr, GlobeHemisphereEast, Scales, CheckCircle, WarningCircle, MagnifyingGlass } from "@phosphor-icons/react";
 import { WorkspaceLayout, type NavItem } from "@/ui/Layout";
-import { Badge, Button, Card, ErrorBanner, Input, StatTile } from "@/ui/primitives";
+import { Badge, Button, Card, ErrorBanner, Input, Modal, Select, StatTile } from "@/ui/primitives";
 import { formatMoney } from "@/format";
 import { useToast } from "@/state/toast";
 import { rustApi } from "@/api/microservices";
@@ -9,6 +10,7 @@ import { formatAppError, type FormattedError } from "@/api/errors";
 
 const SUPPORT_NAV: NavItem[] = [
   { to: "/x/ops", label: "Ops & Disputes", icon: <ShieldCheck size={18} />, end: true },
+  { to: "/x/users", label: "Search Users", icon: <MagnifyingGlass size={18} /> },
   { to: "/x/cash", label: "Cash & Recon", icon: <CurrencyInr size={18} /> },
   { to: "/x/config", label: "Geo & Plans", icon: <GlobeHemisphereEast size={18} /> },
   { to: "/x/audit", label: "TPAP, AML & Audit", icon: <Scales size={18} /> },
@@ -73,9 +75,17 @@ export function SupportOpsPage() {
       roleLabel="Support Ops"
       navItems={SUPPORT_NAV}
       actions={
-        <Button size="sm" variant={proxyActive ? "primary" : "secondary"} onClick={toggleProxy}>
-          {proxyActive ? "Proxy Active: sup_ongole_01" : "Enable Supplier Proxy"}
-        </Button>
+        <div className="flex items-center gap-2">
+          <Link to="/x/users">
+            <Button size="sm" variant="secondary">
+              <MagnifyingGlass size={15} />
+              Search Users
+            </Button>
+          </Link>
+          <Button size="sm" variant={proxyActive ? "primary" : "secondary"} onClick={toggleProxy}>
+            {proxyActive ? "Proxy Active: sup_ongole_01" : "Enable Supplier Proxy"}
+          </Button>
+        </div>
       }
     >
       {bannerError && (
@@ -169,7 +179,7 @@ export function SupportOpsPage() {
             </Button>
           </div>
           {npciReport && (
-            <div className="rounded-[8px] border border-[#BBF7D0] bg-[#ECFDF3] p-3 text-xs text-[#166534]">
+            <div className="rounded-[8px] border border-[#BAE0F5] bg-[#EBF6FC] p-3 text-xs text-[#007CB8]">
               <strong>{String(npciReport.reportId)}</strong> · Entity: {String(npciReport.regulatoryEntity)} · Compliance Ratio:{" "}
               <strong>{String(npciReport.complianceRatio)}%</strong>
             </div>
@@ -680,5 +690,1406 @@ export function SupportAuditPage() {
         </div>
       </Card>
     </WorkspaceLayout>
+  );
+}
+
+
+export function SupportUsersPage() {
+  const { push } = useToast();
+  const [users, setUsers] = useState<Array<Record<string, any>>>([]);
+  const [villages, setVillages] = useState<Array<{ id: string; name: string }>>([]);
+  const [loading, setLoading] = useState(true);
+  const [queryText, setQueryText] = useState("");
+  const [roleFilter, setRoleFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [villageFilter, setVillageFilter] = useState("");
+  const [clientFilter, setClientFilter] = useState("");
+  const [busyUid, setBusyUid] = useState<string | null>(null);
+  const [createRole, setCreateRole] = useState<"supplier" | "vehicle" | "merchant" | null>(null);
+  const [suppliers, setSuppliers] = useState<Array<Record<string, any>>>([]);
+  const [accountName, setAccountName] = useState("");
+  const [accountPhone, setAccountPhone] = useState("");
+  const [supGstin, setSupGstin] = useState("");
+  const [supHub, setSupHub] = useState("Ongole Central Hub");
+  const [accountVehicle, setAccountVehicle] = useState("");
+  const [accountShopDetails, setAccountShopDetails] = useState("");
+  const [accountVillageId, setAccountVillageId] = useState("vil_ongole_01");
+  const [accountSupplierId, setAccountSupplierId] = useState("");
+  const [creatingAccount, setCreatingAccount] = useState(false);
+  const [editPartner, setEditPartner] = useState<{
+    uid: string;
+    role: "vehicle" | "merchant";
+    name: string;
+    supplierId: string;
+    vehicleNumber: string;
+    shopDetails: string;
+    villageId: string;
+  } | null>(null);
+  const [savingPartner, setSavingPartner] = useState(false);
+  const [activeSupplier, setActiveSupplier] = useState<{ supplierId: string; user: Record<string, any> } | null>(null);
+
+  const loadUsers = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params: Record<string, string> = {};
+      if (roleFilter) params.role = roleFilter;
+      if (statusFilter) params.status = statusFilter;
+      if (villageFilter) params.villageId = villageFilter;
+      if (clientFilter) params.client = clientFilter;
+      if (queryText.trim()) params.q = queryText.trim();
+
+      const res = await rustApi.listUsers(Object.keys(params).length ? params : undefined);
+      setUsers(res.users || []);
+    } catch (err) {
+      push(formatAppError(err, "Search users").message, "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [roleFilter, statusFilter, villageFilter, clientFilter, queryText, push]);
+
+  useEffect(() => {
+    void loadUsers();
+  }, [loadUsers]);
+
+  useEffect(() => {
+    void rustApi
+      .getHierarchy()
+      .then((res) => {
+        if (Array.isArray(res.villages)) {
+          setVillages(
+            res.villages.map((v) => ({
+              id: String(v.id),
+              name: String(v.name || v.id),
+            })),
+          );
+        }
+      })
+      .catch(() => {});
+    void rustApi
+      .listSuppliers()
+      .then((res) => {
+        if (Array.isArray(res.suppliers)) {
+          setSuppliers(res.suppliers);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const villageOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const v of villages) map.set(v.id, v.name);
+    for (const u of users) {
+      if (u.village_id && !map.has(String(u.village_id))) {
+        map.set(String(u.village_id), String(u.village_id));
+      }
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [villages, users]);
+
+  async function toggleSuspension(u: Record<string, any>) {
+    const uid = String(u.user_id || "");
+    if (!uid) return;
+    setBusyUid(uid);
+    try {
+      if (u.status === "suspended") {
+        await rustApi.restoreUser(uid);
+        push(`Restored user ${u.display_name || uid}.`, "success");
+      } else {
+        await rustApi.suspendUser(uid, { reason: "Suspended by Support Ops" });
+        push(`Suspended user ${u.display_name || uid}.`, "info");
+      }
+      await loadUsers();
+    } catch (err) {
+      push(formatAppError(err, "Update user status").message, "error");
+    } finally {
+      setBusyUid(null);
+    }
+  }
+
+  function openSupplierWorkspace(userRow: Record<string, any>) {
+    const supplierId = String(userRow.supplier_id || userRow.user_id);
+    localStorage.setItem("lc_support_supplier_context", supplierId);
+    setActiveSupplier({ supplierId, user: userRow });
+    push(`Opened Supplier account (${supplierId}) inside Support Ops.`, "info");
+  }
+
+  function closeSupplierWorkspace() {
+    localStorage.removeItem("lc_support_supplier_context");
+    setActiveSupplier(null);
+  }
+
+  async function handleCreateAccount(e: FormEvent) {
+    e.preventDefault();
+    if (!createRole) return;
+    if (!accountName.trim() || !accountPhone.trim()) {
+      push("Name and 10-digit mobile number are required.", "error");
+      return;
+    }
+    setCreatingAccount(true);
+    try {
+      if (createRole === "supplier") {
+        const res = await rustApi.createSupplier({
+          name: accountName.trim(),
+          phone: accountPhone.trim(),
+          gstin: supGstin.trim() || undefined,
+          hubName: supHub.trim() || "Ongole Central Hub",
+        });
+        push(`Created supplier ${res.supplierId} with Firebase Auth & UserProfiles.`, "success");
+        const sRes = await rustApi.listSuppliers().catch(() => null);
+        if (sRes && Array.isArray(sRes.suppliers)) setSuppliers(sRes.suppliers);
+      } else {
+        if (!accountSupplierId) {
+          push("Please select an associated supplier.", "error");
+          setCreatingAccount(false);
+          return;
+        }
+        const res = await rustApi.createUser({
+          role: createRole,
+          name: accountName.trim(),
+          phone: accountPhone.trim(),
+          villageId: createRole === "merchant" ? accountVillageId || "vil_ongole_01" : undefined,
+          supplierId: accountSupplierId,
+          vehicleNumber: createRole === "vehicle" ? accountVehicle.trim() || undefined : undefined,
+          shopDetails: createRole === "merchant" ? accountShopDetails.trim() || undefined : undefined,
+        });
+        const label = createRole === "vehicle" ? "driver" : "merchant";
+        push(`Created ${label} account (${res.userId}) with Firebase Auth & UserProfiles.`, "success");
+      }
+      setAccountName("");
+      setAccountPhone("");
+      setSupGstin("");
+      setAccountVehicle("");
+      setAccountShopDetails("");
+      setAccountSupplierId("");
+      setCreateRole(null);
+      await loadUsers();
+    } catch (err) {
+      push(formatAppError(err, "Create account").message, "error");
+    } finally {
+      setCreatingAccount(false);
+    }
+  }
+
+  async function handleSaveEditPartner(e: FormEvent) {
+    e.preventDefault();
+    if (!editPartner || !editPartner.name.trim()) return;
+    if (!editPartner.supplierId) {
+      push("Please select an associated supplier.", "error");
+      return;
+    }
+    setSavingPartner(true);
+    try {
+      await rustApi.updateUser(editPartner.uid, {
+        displayName: editPartner.name.trim(),
+        supplierId: editPartner.supplierId,
+        ...(editPartner.role === "vehicle"
+          ? { vehicleNumber: editPartner.vehicleNumber.trim() }
+          : {
+              shopDetails: editPartner.shopDetails.trim(),
+              villageId: editPartner.villageId || "vil_ongole_01",
+            }),
+      });
+      push(
+        `Updated ${editPartner.role === "vehicle" ? "driver" : "merchant"} account (${editPartner.uid}).`,
+        "success",
+      );
+      setEditPartner(null);
+      await loadUsers();
+    } catch (err) {
+      push(formatAppError(err, "Update account").message, "error");
+    } finally {
+      setSavingPartner(false);
+    }
+  }
+
+  function clearFilters() {
+    setQueryText("");
+    setRoleFilter("");
+    setStatusFilter("");
+    setVillageFilter("");
+    setClientFilter("");
+  }
+
+  return (
+    <WorkspaceLayout
+      title="Search & Filter Users"
+      roleLabel="Support Ops"
+      navItems={SUPPORT_NAV}
+      actions={
+        <div className="flex items-center gap-2">
+          <Button size="sm" onClick={() => setCreateRole((v) => (v ? null : "supplier"))}>
+            {createRole ? "Close Form" : "+ Create Account"}
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => void loadUsers()} loading={loading}>
+            Refresh
+          </Button>
+        </div>
+      }
+    >
+      {activeSupplier ? (
+        <SupportSupplierPanel
+          supplierId={activeSupplier.supplierId}
+          supplierUser={activeSupplier.user}
+          onClose={closeSupplierWorkspace}
+        />
+      ) : (
+        <>
+          {createRole && (
+        <Card className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-[#141A16]">
+                {createRole === "supplier"
+                  ? "Create Supplier Account"
+                  : createRole === "vehicle"
+                    ? "Create Driver Account"
+                    : "Create Merchant Account"}
+              </h2>
+              <p className="text-xs text-[#526058]">
+                {createRole === "supplier"
+                  ? "Provisions a Firebase Auth user, UserProfiles (role: supplier), UserPii, and Suppliers record."
+                  : createRole === "vehicle"
+                    ? "Provisions a Firebase Auth user, UserProfiles (role: vehicle), and UserPii for Android driver access."
+                    : "Provisions a Firebase Auth user, UserProfiles (role: merchant), and UserPii for PUDO shop access."}
+              </p>
+            </div>
+            <div className="flex gap-1.5">
+              {(
+                [
+                  ["supplier", "Supplier"],
+                  ["vehicle", "Driver"],
+                  ["merchant", "Merchant"],
+                ] as const
+              ).map(([r, label]) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setCreateRole(r)}
+                  className={`rounded-[8px] px-3 py-1.5 text-xs font-bold transition ${
+                    createRole === r
+                      ? "bg-[#007CB8] text-white"
+                      : "border border-[#CBD2C9] bg-white text-[#141A16] hover:bg-[#F5F7F4]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <form onSubmit={handleCreateAccount} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+            <Input
+              label={
+                createRole === "supplier"
+                  ? "Supplier / Business Name"
+                  : createRole === "vehicle"
+                    ? "Driver Name"
+                    : "Merchant / Shop Name"
+              }
+              value={accountName}
+              onChange={(e) => setAccountName(e.target.value)}
+              placeholder={
+                createRole === "supplier"
+                  ? "Prakasam Agro Hub"
+                  : createRole === "vehicle"
+                    ? "Ramesh Naidu"
+                    : "Sri Sai Kirana"
+              }
+              required
+            />
+            <Input
+              label="Mobile Number"
+              value={accountPhone}
+              onChange={(e) => setAccountPhone(e.target.value)}
+              placeholder="+919000112233"
+              required
+            />
+            {createRole === "supplier" ? (
+              <>
+                <Input
+                  label="GSTIN (optional)"
+                  value={supGstin}
+                  onChange={(e) => setSupGstin(e.target.value)}
+                  placeholder="37AAACP4821M1Z5"
+                />
+                <Input
+                  label="Hub Name"
+                  value={supHub}
+                  onChange={(e) => setSupHub(e.target.value)}
+                  placeholder="Ongole Central Hub"
+                />
+              </>
+            ) : (
+              <>
+                {createRole === "vehicle" ? (
+                  <Input
+                    label="Vehicle Number (optional)"
+                    value={accountVehicle}
+                    onChange={(e) => setAccountVehicle(e.target.value)}
+                    placeholder="AP 27 Z 4821"
+                  />
+                ) : (
+                  <Input
+                    label="Shop Address / Details (optional)"
+                    value={accountShopDetails}
+                    onChange={(e) => setAccountShopDetails(e.target.value)}
+                    placeholder="Main Bazar, Maddipadu"
+                  />
+                )}
+                <Select
+                  label="Associated Supplier"
+                  value={accountSupplierId}
+                  onChange={(e) => setAccountSupplierId(e.target.value)}
+                  required
+                >
+                  <option value="">Select a supplier...</option>
+                  {suppliers.map((s) => (
+                    <option key={String(s.supplier_id)} value={String(s.supplier_id)}>
+                      {String(s.name || s.supplier_id)} ({String(s.supplier_id)})
+                    </option>
+                  ))}
+                </Select>
+                {createRole === "merchant" && (
+                  <Select
+                    label="Village"
+                    value={accountVillageId}
+                    onChange={(e) => setAccountVillageId(e.target.value)}
+                  >
+                    {villageOptions.length > 0 ? (
+                      villageOptions.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name}
+                        </option>
+                      ))
+                    ) : (
+                      <option value="vil_ongole_01">Ongole</option>
+                    )}
+                  </Select>
+                )}
+              </>
+            )}
+            <div className="md:col-span-4 flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setCreateRole(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" loading={creatingAccount}>
+                {createRole === "supplier"
+                  ? "Create Supplier"
+                  : createRole === "vehicle"
+                    ? "Create Driver"
+                    : "Create Merchant"}
+              </Button>
+            </div>
+          </form>
+        </Card>
+      )}
+      <Card className="space-y-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+          <div className="lg:col-span-2">
+            <Input
+              label="Search users"
+              value={queryText}
+              onChange={(e) => setQueryText(e.target.value)}
+              placeholder="Name, user ID, masked phone (8501), vehicle, GSTIN..."
+            />
+          </div>
+          <Select label="Role" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
+            <option value="">All Roles</option>
+            <option value="buyer">Buyer</option>
+            <option value="merchant">Merchant</option>
+            <option value="vehicle">Driver (Vehicle)</option>
+            <option value="supplier">Supplier</option>
+            <option value="support">Support</option>
+          </Select>
+          <Select label="Status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+            <option value="">All Statuses</option>
+            <option value="active">Active</option>
+            <option value="suspended">Suspended</option>
+          </Select>
+          <Select label="Village" value={villageFilter} onChange={(e) => setVillageFilter(e.target.value)}>
+            <option value="">All Villages</option>
+            {villageOptions.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.name}
+              </option>
+            ))}
+          </Select>
+          <Select label="Client" value={clientFilter} onChange={(e) => setClientFilter(e.target.value)}>
+            <option value="">All Clients</option>
+            <option value="pwa">Web PWA</option>
+            <option value="android">Android</option>
+            <option value="ios">iOS</option>
+          </Select>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#526058]">
+          <span>
+            Showing <strong className="text-[#141A16]">{users.length}</strong>{" "}
+            {users.length === 1 ? "user" : "users"}
+          </span>
+          {(queryText || roleFilter || statusFilter || villageFilter || clientFilter) && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="font-semibold text-[#007CB8] hover:underline"
+            >
+              Clear all filters
+            </button>
+          )}
+        </div>
+      </Card>
+
+      <Card className="space-y-3">
+        {loading && users.length === 0 ? (
+          <p className="text-sm text-[#526058] py-6 text-center">Searching users in Firebase...</p>
+        ) : users.length === 0 ? (
+          <p className="text-sm text-[#526058] py-6 text-center">
+            No users matched your search or filter criteria.
+          </p>
+        ) : (
+          <div className="divide-y divide-[#E2E6E1]">
+            {users.map((u) => {
+              const uid = String(u.user_id || "");
+              const isSuspended = u.status === "suspended";
+              return (
+                <div
+                  key={uid}
+                  className="py-3 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold text-[#141A16]">
+                        {String(u.display_name || "Unnamed User")}
+                      </span>
+                      <Badge tone="neutral">{String(u.role || "buyer")}</Badge>
+                      <Badge tone={isSuspended ? "danger" : "accent"}>
+                        {String(u.status || "active")}
+                      </Badge>
+                      {u.official_client && (
+                        <Badge tone="info">{String(u.official_client)}</Badge>
+                      )}
+                    </div>
+                    <div className="text-xs text-[#526058] flex flex-wrap gap-x-3 gap-y-0.5">
+                      <span className="font-mono">{uid}</span>
+                      {u.phone_masked && <span>{String(u.phone_masked)}</span>}
+                      {u.village_id && <span>Village: {String(u.village_id)}</span>}
+                      {u.vehicle_number && <span>Vehicle: {String(u.vehicle_number)}</span>}
+                      {u.gstin && <span>GSTIN: {String(u.gstin)}</span>}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {u.role === "supplier" && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => openSupplierWorkspace(u)}
+                      >
+                        Open Supplier Account
+                      </Button>
+                    )}
+                    {(u.role === "vehicle" || u.role === "merchant") && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() =>
+                          setEditPartner({
+                            uid,
+                            role: u.role === "vehicle" ? "vehicle" : "merchant",
+                            name: String(u.display_name || ""),
+                            supplierId: String(u.supplier_id || ""),
+                            vehicleNumber: String(u.vehicle_number || ""),
+                            shopDetails: String(u.shop_details || ""),
+                            villageId: String(u.village_id || "vil_ongole_01"),
+                          })
+                        }
+                      >
+                        Edit
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant={isSuspended ? "secondary" : "danger"}
+                      loading={busyUid === uid}
+                      onClick={() => void toggleSuspension(u)}
+                    >
+                      {isSuspended ? "Restore" : "Suspend"}
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+        </>
+      )}
+
+      <Modal
+        open={Boolean(editPartner)}
+        title={editPartner?.role === "vehicle" ? "Edit Driver Account" : "Edit Merchant Account"}
+        subtitle={editPartner?.uid}
+        onClose={() => setEditPartner(null)}
+      >
+        {editPartner && (
+          <form onSubmit={handleSaveEditPartner} className="space-y-4">
+            <Input
+              label={editPartner.role === "vehicle" ? "Driver Name" : "Merchant / Shop Name"}
+              value={editPartner.name}
+              onChange={(e) => setEditPartner({ ...editPartner, name: e.target.value })}
+              required
+            />
+            <Select
+              label="Associated Supplier"
+              value={editPartner.supplierId}
+              onChange={(e) => setEditPartner({ ...editPartner, supplierId: e.target.value })}
+              required
+            >
+              <option value="">Select a supplier...</option>
+              {suppliers.map((s) => (
+                <option key={String(s.supplier_id)} value={String(s.supplier_id)}>
+                  {String(s.name || s.supplier_id)} ({String(s.supplier_id)})
+                </option>
+              ))}
+            </Select>
+            {editPartner.role === "vehicle" ? (
+              <Input
+                label="Vehicle Number"
+                value={editPartner.vehicleNumber}
+                onChange={(e) => setEditPartner({ ...editPartner, vehicleNumber: e.target.value })}
+                placeholder="AP 27 Z 4821"
+              />
+            ) : (
+              <>
+                <Input
+                  label="Shop Address / Details"
+                  value={editPartner.shopDetails}
+                  onChange={(e) => setEditPartner({ ...editPartner, shopDetails: e.target.value })}
+                  placeholder="Main Bazar, Maddipadu"
+                />
+                <Select
+                  label="Village"
+                  value={editPartner.villageId}
+                  onChange={(e) => setEditPartner({ ...editPartner, villageId: e.target.value })}
+                >
+                  {villageOptions.length > 0 ? (
+                    villageOptions.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name}
+                      </option>
+                    ))
+                  ) : (
+                    <option value="vil_ongole_01">Ongole</option>
+                  )}
+                </Select>
+              </>
+            )}
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
+              <Button type="button" variant="secondary" onClick={() => setEditPartner(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" loading={savingPartner}>
+                Save
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+    </WorkspaceLayout>
+  );
+}
+
+
+function SupportSupplierPanel({
+  supplierId,
+  supplierUser,
+  onClose,
+}: {
+  supplierId: string;
+  supplierUser: Record<string, any>;
+  onClose: () => void;
+}) {
+  const { push } = useToast();
+  const [tab, setTab] = useState<"overview" | "inventory" | "pamphlets" | "gigs" | "routes" | "partners">("overview");
+  const [gigs, setGigs] = useState<Array<Record<string, any>>>([]);
+  const [routes, setRoutes] = useState<Array<Record<string, any>>>([]);
+  const [products, setProducts] = useState<Array<Record<string, any>>>([]);
+  const [pamphlets, setPamphlets] = useState<Array<Record<string, any>>>([]);
+  const [drivers, setDrivers] = useState<Array<Record<string, any>>>([]);
+  const [merchants, setMerchants] = useState<Array<Record<string, any>>>([]);
+  const [report, setReport] = useState<Record<string, number>>({});
+  const [loading, setLoading] = useState(true);
+
+  // Inventory form
+  const [skuName, setSkuName] = useState("");
+  const [skuPrice, setSkuPrice] = useState("1200");
+  const [skuQty, setSkuQty] = useState("40");
+  const [skuUnit, setSkuUnit] = useState("25 kg bag");
+  const [editSku, setEditSku] = useState<{ skuId: string; name: string; unit: string; price: string; qty: string } | null>(null);
+
+  // Pamphlet builder form
+  const [pamTitle, setPamTitle] = useState("");
+  const [pamContent, setPamContent] = useState("");
+  const [pamGigId, setPamGigId] = useState("");
+  const [pamSelectedQty, setPamSelectedQty] = useState<Record<string, number>>({});
+  const [editPamphlet, setEditPamphlet] = useState<{ id: string; title: string; content: string; gigId: string; selectedQty: Record<string, number> } | null>(null);
+
+  // Route & Gig forms
+  const [routeName, setRouteName] = useState("");
+  const [routeOrigin, setRouteOrigin] = useState("Ongole Hub");
+  const [routeDest, setRouteDest] = useState("");
+  const [routeKm, setRouteKm] = useState("35");
+  const [editRoute, setEditRoute] = useState<{ id: string; name: string; origin: string; dest: string; km: string } | null>(null);
+  const [gigRouteId, setGigRouteId] = useState("rte_nh16_loop");
+  const [gigVehicle, setGigVehicle] = useState("AP 27 Z 4821");
+  const [gigDriverId, setGigDriverId] = useState("");
+  const [editGig, setEditGig] = useState<{ id: string; routeId: string; vehicle: string; driverId: string } | null>(null);
+
+  // Partner form
+  const [partnerRole, setPartnerRole] = useState<"vehicle" | "merchant">("vehicle");
+  const [partnerName, setPartnerName] = useState("");
+  const [partnerPhone, setPartnerPhone] = useState("");
+  const [partnerExtra, setPartnerExtra] = useState("");
+
+  const loadSupplierData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [gRes, rRes, pRes, pamRes, ptRes, fRes] = await Promise.all([
+        rustApi.listGigs(),
+        rustApi.listRoutes(),
+        rustApi.listProducts({ supplierId }),
+        rustApi.listPamphlets({ supplierId }),
+        rustApi.listSupplierPartners(supplierId),
+        rustApi.getFinancialReport(),
+      ]);
+      setGigs((gRes.gigs || []) as Array<Record<string, any>>);
+      setRoutes((rRes.routes || []) as Array<Record<string, any>>);
+      setProducts((pRes.products || []) as Array<Record<string, any>>);
+      setPamphlets((pamRes.pamphlets || []) as Array<Record<string, any>>);
+      setDrivers((ptRes.drivers || []) as Array<Record<string, any>>);
+      setMerchants((ptRes.merchants || []) as Array<Record<string, any>>);
+      setReport(fRes.summary || {});
+      if ((rRes.routes || []).length > 0 && !gigRouteId) {
+        setGigRouteId(String((rRes.routes as Array<Record<string, any>>)[0]?.id || "rte_nh16_loop"));
+      }
+    } catch (err) {
+      push(formatAppError(err, "Load supplier account").message, "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [supplierId, gigRouteId, push]);
+
+  useEffect(() => {
+    void loadSupplierData();
+  }, [loadSupplierData]);
+
+  async function handleAddProduct(e: FormEvent) {
+    e.preventDefault();
+    if (!skuName.trim()) return;
+    try {
+      await rustApi.createProduct({
+        name: skuName.trim(),
+        priceInr: Number(skuPrice || 1000),
+        wholesaleInr: Math.round(Number(skuPrice || 1000) * 0.92),
+        availableQty: Number(skuQty || 20),
+        unit: skuUnit.trim() || "unit",
+        supplierId,
+      });
+      setSkuName("");
+      push("Inventory SKU added.", "success");
+      await loadSupplierData();
+    } catch (err) {
+      push(formatAppError(err, "Add inventory SKU").message, "error");
+    }
+  }
+
+  async function handleSaveEditSku(e: FormEvent) {
+    e.preventDefault();
+    if (!editSku || !editSku.name.trim()) return;
+    try {
+      await rustApi.updateProduct(editSku.skuId, {
+        name: editSku.name.trim(),
+        priceInr: Number(editSku.price || 1000),
+        wholesaleInr: Math.round(Number(editSku.price || 1000) * 0.92),
+        availableQty: Number(editSku.qty || 0),
+        unit: editSku.unit.trim() || "unit",
+        supplierId,
+      });
+      setEditSku(null);
+      push("Inventory SKU updated.", "success");
+      await loadSupplierData();
+    } catch (err) {
+      push(formatAppError(err, "Update inventory SKU").message, "error");
+    }
+  }
+
+  async function handleAdjustStock(skuId: string, delta: number) {
+    try {
+      await rustApi.adjustProductStock(skuId, { mode: "delta", value: delta });
+      push(`Stock adjusted (${delta > 0 ? `+${delta}` : delta}).`, "success");
+      await loadSupplierData();
+    } catch (err) {
+      push(formatAppError(err, "Adjust stock").message, "error");
+    }
+  }
+
+  async function handleBuildPamphlet(e: FormEvent) {
+    e.preventDefault();
+    const skuAllocations = Object.entries(pamSelectedQty).map(([skuId, qty]) => ({ skuId, qty }));
+    if (!pamTitle.trim() || skuAllocations.length === 0) {
+      push("Enter a pamphlet title and select at least one inventory SKU.", "error");
+      return;
+    }
+    try {
+      await rustApi.publishPamphlet({
+        supplierId,
+        title: pamTitle.trim(),
+        content: pamContent.trim() || "Live truck inventory pamphlet",
+        gigId: pamGigId || "AP27Z4821_20261207_0630",
+        skuAllocations,
+      });
+      setPamTitle("");
+      setPamContent("");
+      setPamSelectedQty({});
+      push(`Published pamphlet with ${skuAllocations.length} inventory SKUs.`, "success");
+      await loadSupplierData();
+    } catch (err) {
+      push(formatAppError(err, "Publish pamphlet").message, "error");
+    }
+  }
+
+  async function handleSaveEditPamphlet(e: FormEvent) {
+    e.preventDefault();
+    if (!editPamphlet) return;
+    const skuAllocations = Object.entries(editPamphlet.selectedQty).map(([skuId, qty]) => ({ skuId, qty }));
+    if (!editPamphlet.title.trim() || skuAllocations.length === 0) {
+      push("Enter a pamphlet title and select at least one inventory SKU.", "error");
+      return;
+    }
+    try {
+      await rustApi.updatePamphlet(editPamphlet.id, {
+        supplierId,
+        title: editPamphlet.title.trim(),
+        content: editPamphlet.content.trim() || "Live truck inventory pamphlet",
+        gigId: editPamphlet.gigId || "AP27Z4821_20261207_0630",
+        skuAllocations,
+      });
+      setEditPamphlet(null);
+      push(`Updated pamphlet (${skuAllocations.length} inventory SKUs).`, "success");
+      await loadSupplierData();
+    } catch (err) {
+      push(formatAppError(err, "Update pamphlet").message, "error");
+    }
+  }
+
+  async function handleAddRoute(e: FormEvent) {
+    e.preventDefault();
+    if (!routeName.trim() || !routeDest.trim()) return;
+    try {
+      const id = `rte_${routeName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 20)}`;
+      await rustApi.upsertRoute(id, {
+        supplierId,
+        name: routeName.trim(),
+        origin: routeOrigin.trim() || "Ongole Hub",
+        destination: routeDest.trim(),
+        lengthKm: Number(routeKm || 30),
+        stops: [routeOrigin.trim() || "Ongole Hub", routeDest.trim()],
+      });
+      setRouteName("");
+      setRouteDest("");
+      setGigRouteId(id);
+      push("Route created.", "success");
+      await loadSupplierData();
+    } catch (err) {
+      push(formatAppError(err, "Create route").message, "error");
+    }
+  }
+
+  async function handleSaveEditRoute(e: FormEvent) {
+    e.preventDefault();
+    if (!editRoute || !editRoute.name.trim() || !editRoute.dest.trim()) return;
+    try {
+      await rustApi.upsertRoute(editRoute.id, {
+        supplierId,
+        name: editRoute.name.trim(),
+        origin: editRoute.origin.trim() || "Ongole Hub",
+        destination: editRoute.dest.trim(),
+        lengthKm: Number(editRoute.km || 30),
+        stops: [editRoute.origin.trim() || "Ongole Hub", editRoute.dest.trim()],
+      });
+      setEditRoute(null);
+      push("Route updated.", "success");
+      await loadSupplierData();
+    } catch (err) {
+      push(formatAppError(err, "Update route").message, "error");
+    }
+  }
+
+  async function handleAddGig(e: FormEvent) {
+    e.preventDefault();
+    try {
+      const selectedDriver = drivers.find((d) => String(d.user_id) === gigDriverId);
+      await rustApi.createGig({
+        routeId: gigRouteId,
+        vehicleNumber: gigVehicle.trim().toUpperCase(),
+        driverId: gigDriverId || "drv_ramesh_01",
+        driverName: selectedDriver ? String(selectedDriver.display_name) : "Assigned Driver",
+      });
+      push("Gig composed for supplier.", "success");
+      await loadSupplierData();
+    } catch (err) {
+      push(formatAppError(err, "Create gig").message, "error");
+    }
+  }
+
+  async function handleSaveEditGig(e: FormEvent) {
+    e.preventDefault();
+    if (!editGig) return;
+    try {
+      const selectedDriver = drivers.find((d) => String(d.user_id) === editGig.driverId);
+      await rustApi.updateGig(editGig.id, {
+        routeId: editGig.routeId,
+        vehicleNumber: editGig.vehicle.trim().toUpperCase(),
+        driverId: editGig.driverId || "drv_ramesh_01",
+        driverName: selectedDriver ? String(selectedDriver.display_name) : "Assigned Driver",
+      });
+      setEditGig(null);
+      push("Gig updated.", "success");
+      await loadSupplierData();
+    } catch (err) {
+      push(formatAppError(err, "Update gig").message, "error");
+    }
+  }
+
+  async function handleAddPartner(e: FormEvent) {
+    e.preventDefault();
+    if (!partnerName.trim() || !partnerPhone.trim()) return;
+    try {
+      await rustApi.createSupplierPartner(supplierId, {
+        role: partnerRole,
+        name: partnerName.trim(),
+        phone: partnerPhone.trim(),
+        vehicleNumber: partnerRole === "vehicle" ? partnerExtra.trim() || undefined : undefined,
+        shopDetails: partnerRole === "merchant" ? partnerExtra.trim() || undefined : undefined,
+      });
+      setPartnerName("");
+      setPartnerPhone("");
+      setPartnerExtra("");
+      push(`Added ${partnerRole === "vehicle" ? "driver" : "merchant"} to ${supplierId}.`, "success");
+      await loadSupplierData();
+    } catch (err) {
+      push(formatAppError(err, "Add partner").message, "error");
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <Card className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Badge tone="info">Supplier Account Inside Support Ops</Badge>
+              <span className="font-mono text-xs text-[#526058]">{supplierId}</span>
+            </div>
+            <h2 className="text-lg font-bold text-[#141A16] mt-1">
+              {String(supplierUser.display_name || supplierId)}
+            </h2>
+            <p className="text-xs text-[#526058]">
+              {String(supplierUser.phone_masked || "")}
+              {supplierUser.gstin ? ` · GSTIN ${String(supplierUser.gstin)}` : ""}
+              {" · Payout mutations blocked in Support proxy mode"}
+            </p>
+          </div>
+          <Button size="sm" variant="secondary" onClick={onClose}>
+            &larr; Back to User Search
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap gap-2 border-t border-[#E2E6E1] pt-3">
+          {(
+            [
+              ["overview", "Overview"],
+              ["inventory", `Inventory (${products.length})`],
+              ["pamphlets", `Pamphlets (${pamphlets.length})`],
+              ["gigs", `Gigs (${gigs.length})`],
+              ["routes", `Routes (${routes.length})`],
+              ["partners", `Drivers & Merchants (${drivers.length} / ${merchants.length})`],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`rounded-[8px] px-3 py-1.5 text-xs font-bold transition ${
+                tab === id
+                  ? "bg-[#007CB8] text-white"
+                  : "border border-[#CBD2C9] bg-white text-[#141A16] hover:bg-[#F5F7F4]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </Card>
+
+      {tab === "overview" && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <StatTile label="Inventory SKUs" value={products.length} meta="Pamphlets & Stock" />
+          <StatTile label="Active Gigs" value={gigs.length} meta={`${routes.length} routes configured`} />
+          <StatTile label="Drivers / Merchants" value={`${drivers.length} / ${merchants.length}`} meta="Associated partners" />
+          <StatTile label="GMV / Escrow" value={formatMoney(report.gmvInr ?? 0)} meta={`Escrow ${formatMoney(report.escrowReserveInr ?? 0)}`} />
+        </div>
+      )}
+
+      {tab === "inventory" && (
+        <div className="space-y-4">
+          <Card className="space-y-3">
+            <h3 className="text-sm font-bold text-[#141A16]">Add Inventory SKU</h3>
+            <form onSubmit={handleAddProduct} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+              <Input label="SKU Name" value={skuName} onChange={(e) => setSkuName(e.target.value)} placeholder="Sona Masoori 25kg" required />
+              <Input label="Unit" value={skuUnit} onChange={(e) => setSkuUnit(e.target.value)} placeholder="25 kg bag" />
+              <Input label="Price (INR)" type="number" value={skuPrice} onChange={(e) => setSkuPrice(e.target.value)} />
+              <Input label="Initial Qty" type="number" value={skuQty} onChange={(e) => setSkuQty(e.target.value)} />
+              <Button type="submit">Add SKU</Button>
+            </form>
+          </Card>
+          <Card className="divide-y divide-[#E2E6E1]">
+            {loading && products.length === 0 ? (
+              <p className="text-xs text-[#526058] py-4">Loading inventory...</p>
+            ) : products.length === 0 ? (
+              <p className="text-xs text-[#526058] py-4">No inventory SKUs yet.</p>
+            ) : (
+              products.map((p) => {
+                const skuId = String(p.sku_id || p.skuId || p.id);
+                return (
+                  <div key={skuId} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-bold text-[#141A16]">{String(p.name)}</div>
+                      <div className="text-[#526058]">
+                        {formatMoney(Number(p.price_inr ?? p.priceInr ?? 0))} · {String(p.unit || "")} · Available:{" "}
+                        <strong>{String(p.available_qty ?? p.availableQty ?? 0)}</strong>
+                      </div>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() =>
+                          setEditSku({
+                            skuId,
+                            name: String(p.name || ""),
+                            unit: String(p.unit || "25 kg bag"),
+                            price: String(p.price_inr ?? p.priceInr ?? 1000),
+                            qty: String(p.available_qty ?? p.availableQty ?? 20),
+                          })
+                        }
+                      >
+                        Edit
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => void handleAdjustStock(skuId, 10)}>+10</Button>
+                      <Button size="sm" variant="secondary" onClick={() => void handleAdjustStock(skuId, -5)}>-5</Button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </Card>
+        </div>
+      )}
+
+      {tab === "pamphlets" && (
+        <div className="space-y-4">
+          <Card className="space-y-3">
+            <h3 className="text-sm font-bold text-[#141A16]">Build Pamphlet from Inventory</h3>
+            <form onSubmit={handleBuildPamphlet} className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <Input label="Pamphlet Title" value={pamTitle} onChange={(e) => setPamTitle(e.target.value)} placeholder="Morning Staples Run" required />
+                <Input label="Description" value={pamContent} onChange={(e) => setPamContent(e.target.value)} placeholder="Fresh grains & oil" />
+                <Select label="Target Gig" value={pamGigId} onChange={(e) => setPamGigId(e.target.value)}>
+                  <option value="">Default Gig</option>
+                  {gigs.map((g) => (
+                    <option key={String(g.gig_id || g.id)} value={String(g.gig_id || g.id)}>
+                      {String(g.gig_id || g.id)}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="rounded-[10px] border border-[#E2E6E1] divide-y divide-[#E2E6E1] max-h-56 overflow-y-auto">
+                {products.map((p) => {
+                  const skuId = String(p.sku_id || p.skuId || p.id);
+                  const checked = skuId in pamSelectedQty;
+                  return (
+                    <div key={skuId} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setPamSelectedQty((prev) => {
+                              const next = { ...prev };
+                              if (skuId in next) delete next[skuId];
+                              else next[skuId] = 10;
+                              return next;
+                            })
+                          }
+                          className="accent-[#007CB8]"
+                        />
+                        <span className="font-semibold text-[#141A16]">{String(p.name)}</span>
+                        <span className="text-[#526058]">(Stock: {String(p.available_qty ?? p.availableQty ?? 0)})</span>
+                      </label>
+                      {checked && (
+                        <input
+                          type="number"
+                          min={1}
+                          value={pamSelectedQty[skuId] ?? 10}
+                          onChange={(e) =>
+                            setPamSelectedQty((prev) => ({ ...prev, [skuId]: Math.max(1, Number(e.target.value || 1)) }))
+                          }
+                          className="w-20 rounded-[8px] border border-[#CBD2C9] px-2 py-1 text-xs"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <Button type="submit">
+                Publish Pamphlet ({Object.keys(pamSelectedQty).length} SKUs)
+              </Button>
+            </form>
+          </Card>
+
+          <Card className="divide-y divide-[#E2E6E1]">
+            {pamphlets.length === 0 ? (
+              <p className="text-xs text-[#526058] py-4">No pamphlets published yet.</p>
+            ) : (
+              pamphlets.map((pam) => {
+                const allocs = Array.isArray(pam.skuAllocations) ? (pam.skuAllocations as Array<{ skuId: string; qty: number }>) : [];
+                return (
+                  <div key={String(pam.id)} className="py-2.5 space-y-1 text-xs">
+                    <div className="flex justify-between items-center gap-2">
+                      <strong className="text-[#141A16]">{String(pam.title)}</strong>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            const map: Record<string, number> = {};
+                            for (const a of allocs) map[a.skuId] = a.qty;
+                            setEditPamphlet({
+                              id: String(pam.id),
+                              title: String(pam.title || ""),
+                              content: String(pam.content || ""),
+                              gigId: String(pam.gig_id || ""),
+                              selectedQty: map,
+                            });
+                          }}
+                        >
+                          Edit
+                        </Button>
+                        <Badge tone="accent">{String(pam.status || "active")}</Badge>
+                      </div>
+                    </div>
+                    <div className="text-[#526058]">{String(pam.content || "")} · Gig {String(pam.gig_id || "")}</div>
+                    {allocs.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        {allocs.map((a) => (
+                          <Badge key={a.skuId} tone="neutral">{a.skuId} × {a.qty}</Badge>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </Card>
+        </div>
+      )}
+
+      {tab === "routes" && (
+        <div className="space-y-4">
+          <Card className="space-y-3">
+            <h3 className="text-sm font-bold text-[#141A16]">Add Corridor Route</h3>
+            <form onSubmit={handleAddRoute} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+              <Input label="Route Name" value={routeName} onChange={(e) => setRouteName(e.target.value)} placeholder="Ongole - Addanki Loop" required />
+              <Input label="Origin" value={routeOrigin} onChange={(e) => setRouteOrigin(e.target.value)} required />
+              <Input label="Destination" value={routeDest} onChange={(e) => setRouteDest(e.target.value)} placeholder="Addanki" required />
+              <Input label="Km" type="number" value={routeKm} onChange={(e) => setRouteKm(e.target.value)} />
+              <Button type="submit">Add Route</Button>
+            </form>
+          </Card>
+
+          <Card className="divide-y divide-[#E2E6E1]">
+            {routes.length === 0 ? (
+              <p className="text-xs text-[#526058] py-4">No routes configured yet.</p>
+            ) : (
+              routes.map((r) => (
+                <div key={String(r.id)} className="py-2.5 flex items-center justify-between text-xs">
+                  <div>
+                    <div className="font-bold text-[#141A16]">{String(r.name || r.id)}</div>
+                    <div className="text-[#526058]">
+                      {String(r.origin || "")} &rarr; {String(r.destination || "")} · {String(r.length_km || r.lengthKm || 0)} km
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        setEditRoute({
+                          id: String(r.id),
+                          name: String(r.name || ""),
+                          origin: String(r.origin || "Ongole Hub"),
+                          dest: String(r.destination || ""),
+                          km: String(r.length_km || r.lengthKm || 30),
+                        })
+                      }
+                    >
+                      Edit
+                    </Button>
+                    <Badge tone="neutral">{String(r.id)}</Badge>
+                  </div>
+                </div>
+              ))
+            )}
+          </Card>
+        </div>
+      )}
+
+      {tab === "gigs" && (
+        <div className="space-y-4">
+          <Card className="space-y-3">
+            <h3 className="text-sm font-bold text-[#141A16]">Compose Gig</h3>
+            <form onSubmit={handleAddGig} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+              <Select label="Route" value={gigRouteId} onChange={(e) => setGigRouteId(e.target.value)}>
+                {routes.length > 0 ? (
+                  routes.map((r) => (
+                    <option key={String(r.id)} value={String(r.id)}>
+                      {String(r.name)} ({String(r.length_km)} km)
+                    </option>
+                  ))
+                ) : (
+                  <option value="rte_nh16_loop">NH-16 Loop</option>
+                )}
+              </Select>
+              <Input label="Vehicle" value={gigVehicle} onChange={(e) => setGigVehicle(e.target.value)} />
+              <Select label="Driver" value={gigDriverId} onChange={(e) => setGigDriverId(e.target.value)}>
+                <option value="">Default Driver</option>
+                {drivers.map((d) => (
+                  <option key={String(d.user_id)} value={String(d.user_id)}>
+                    {String(d.display_name || d.user_id)}
+                  </option>
+                ))}
+              </Select>
+              <Button type="submit">Create Gig</Button>
+            </form>
+          </Card>
+
+          <Card className="divide-y divide-[#E2E6E1]">
+            {gigs.length === 0 ? (
+              <p className="text-xs text-[#526058] py-4">No gigs scheduled yet.</p>
+            ) : (
+              gigs.map((g) => (
+                <div key={String(g.gig_id || g.id)} className="py-2.5 flex items-center justify-between text-xs">
+                  <div>
+                    <div className="font-bold text-[#141A16]">{String(g.gig_id || g.id)} · {String(g.vehicle_number || "")}</div>
+                    <div className="text-[#526058]">Route: {String(g.route_id || "")} · Driver: {String(g.driver_name || g.driver_id || "")}</div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        setEditGig({
+                          id: String(g.gig_id || g.id),
+                          routeId: String(g.route_id || "rte_nh16_loop"),
+                          vehicle: String(g.vehicle_number || ""),
+                          driverId: String(g.driver_id || ""),
+                        })
+                      }
+                    >
+                      Edit
+                    </Button>
+                    <Badge tone="neutral">{String(g.status || "scheduled")}</Badge>
+                  </div>
+                </div>
+              ))
+            )}
+          </Card>
+        </div>
+      )}
+
+      {tab === "partners" && (
+        <div className="space-y-4">
+          <Card className="space-y-3">
+            <h3 className="text-sm font-bold text-[#141A16]">Add Associated Driver or Merchant</h3>
+            <form onSubmit={handleAddPartner} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+              <Select label="Role" value={partnerRole} onChange={(e) => setPartnerRole(e.target.value as "vehicle" | "merchant")}>
+                <option value="vehicle">Driver (Vehicle)</option>
+                <option value="merchant">PUDO Merchant</option>
+              </Select>
+              <Input label="Name" value={partnerName} onChange={(e) => setPartnerName(e.target.value)} placeholder="Ramesh Naidu" required />
+              <Input label="Mobile Number" value={partnerPhone} onChange={(e) => setPartnerPhone(e.target.value)} placeholder="+919876543210" required />
+              <Input label={partnerRole === "vehicle" ? "Vehicle Number" : "Shop Address"} value={partnerExtra} onChange={(e) => setPartnerExtra(e.target.value)} />
+              <Button type="submit">Add {partnerRole === "vehicle" ? "Driver" : "Merchant"}</Button>
+            </form>
+          </Card>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <Card className="space-y-2">
+              <h4 className="text-sm font-bold text-[#141A16]">Drivers ({drivers.length})</h4>
+              {drivers.length === 0 ? (
+                <p className="text-xs text-[#526058]">No drivers associated yet.</p>
+              ) : (
+                drivers.map((d) => (
+                  <div key={String(d.user_id)} className="py-2 border-t border-[#E2E6E1] text-xs flex justify-between">
+                    <span><strong>{String(d.display_name)}</strong> · {String(d.phone_masked || "")} · {String(d.vehicle_number || "")}</span>
+                    <Badge tone="accent">{String(d.status || "active")}</Badge>
+                  </div>
+                ))
+              )}
+            </Card>
+            <Card className="space-y-2">
+              <h4 className="text-sm font-bold text-[#141A16]">Merchants ({merchants.length})</h4>
+              {merchants.length === 0 ? (
+                <p className="text-xs text-[#526058]">No merchants associated yet.</p>
+              ) : (
+                merchants.map((m) => (
+                  <div key={String(m.user_id)} className="py-2 border-t border-[#E2E6E1] text-xs flex justify-between">
+                    <span><strong>{String(m.display_name)}</strong> · {String(m.phone_masked || "")} · {String(m.shop_details || "")}</span>
+                    <Badge tone="accent">{String(m.status || "active")}</Badge>
+                  </div>
+                ))
+              )}
+            </Card>
+          </div>
+        </div>
+      )}
+
+      <Modal open={Boolean(editSku)} title="Edit Inventory SKU" subtitle={editSku?.skuId} onClose={() => setEditSku(null)}>
+        {editSku && (
+          <form onSubmit={handleSaveEditSku} className="space-y-4">
+            <Input label="SKU Name" value={editSku.name} onChange={(e) => setEditSku({ ...editSku, name: e.target.value })} required />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <Input label="Unit" value={editSku.unit} onChange={(e) => setEditSku({ ...editSku, unit: e.target.value })} />
+              <Input label="Price (INR)" type="number" value={editSku.price} onChange={(e) => setEditSku({ ...editSku, price: e.target.value })} />
+              <Input label="Available Qty" type="number" value={editSku.qty} onChange={(e) => setEditSku({ ...editSku, qty: e.target.value })} />
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
+              <Button type="button" variant="secondary" onClick={() => setEditSku(null)}>Cancel</Button>
+              <Button type="submit">Save</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      <Modal open={Boolean(editPamphlet)} title="Edit Pamphlet" subtitle={editPamphlet?.id} onClose={() => setEditPamphlet(null)}>
+        {editPamphlet && (
+          <form onSubmit={handleSaveEditPamphlet} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input label="Pamphlet Title" value={editPamphlet.title} onChange={(e) => setEditPamphlet({ ...editPamphlet, title: e.target.value })} required />
+              <Input label="Description" value={editPamphlet.content} onChange={(e) => setEditPamphlet({ ...editPamphlet, content: e.target.value })} />
+              <Select label="Target Gig" value={editPamphlet.gigId} onChange={(e) => setEditPamphlet({ ...editPamphlet, gigId: e.target.value })}>
+                <option value="">Default Gig</option>
+                {gigs.map((g) => (
+                  <option key={String(g.gig_id || g.id)} value={String(g.gig_id || g.id)}>
+                    {String(g.gig_id || g.id)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div className="rounded-[10px] border border-[#E2E6E1] divide-y divide-[#E2E6E1] max-h-52 overflow-y-auto">
+              {products.map((p) => {
+                const skuId = String(p.sku_id || p.skuId || p.id);
+                const checked = skuId in editPamphlet.selectedQty;
+                return (
+                  <div key={skuId} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          const next = { ...editPamphlet.selectedQty };
+                          if (skuId in next) delete next[skuId];
+                          else next[skuId] = 10;
+                          setEditPamphlet({ ...editPamphlet, selectedQty: next });
+                        }}
+                        className="accent-[#007CB8]"
+                      />
+                      <span className="font-semibold text-[#141A16]">{String(p.name)}</span>
+                      <span className="text-[#526058]">(Stock: {String(p.available_qty ?? p.availableQty ?? 0)})</span>
+                    </label>
+                    {checked && (
+                      <input
+                        type="number"
+                        min={1}
+                        value={editPamphlet.selectedQty[skuId] ?? 1}
+                        onChange={(e) =>
+                          setEditPamphlet({
+                            ...editPamphlet,
+                            selectedQty: { ...editPamphlet.selectedQty, [skuId]: Math.max(1, Number(e.target.value || 1)) },
+                          })
+                        }
+                        className="w-20 rounded-[8px] border border-[#CBD2C9] px-2 py-1 text-xs"
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
+              <Button type="button" variant="secondary" onClick={() => setEditPamphlet(null)}>Cancel</Button>
+              <Button type="submit">Save</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      <Modal open={Boolean(editRoute)} title="Edit Corridor Route" subtitle={editRoute?.id} onClose={() => setEditRoute(null)}>
+        {editRoute && (
+          <form onSubmit={handleSaveEditRoute} className="space-y-4">
+            <Input label="Route Name" value={editRoute.name} onChange={(e) => setEditRoute({ ...editRoute, name: e.target.value })} required />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <Input label="Origin" value={editRoute.origin} onChange={(e) => setEditRoute({ ...editRoute, origin: e.target.value })} required />
+              <Input label="Destination" value={editRoute.dest} onChange={(e) => setEditRoute({ ...editRoute, dest: e.target.value })} required />
+              <Input label="Km" type="number" value={editRoute.km} onChange={(e) => setEditRoute({ ...editRoute, km: e.target.value })} />
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
+              <Button type="button" variant="secondary" onClick={() => setEditRoute(null)}>Cancel</Button>
+              <Button type="submit">Save</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      <Modal open={Boolean(editGig)} title="Edit Gig" subtitle={editGig?.id} onClose={() => setEditGig(null)}>
+        {editGig && (
+          <form onSubmit={handleSaveEditGig} className="space-y-4">
+            <Select label="Route" value={editGig.routeId} onChange={(e) => setEditGig({ ...editGig, routeId: e.target.value })}>
+              {routes.length > 0 ? (
+                routes.map((r) => (
+                  <option key={String(r.id)} value={String(r.id)}>
+                    {String(r.name)} ({String(r.length_km)} km)
+                  </option>
+                ))
+              ) : (
+                <option value="rte_nh16_loop">NH-16 Loop</option>
+              )}
+            </Select>
+            <Input label="Vehicle" value={editGig.vehicle} onChange={(e) => setEditGig({ ...editGig, vehicle: e.target.value })} required />
+            <Select label="Driver" value={editGig.driverId} onChange={(e) => setEditGig({ ...editGig, driverId: e.target.value })}>
+              <option value="">Default Driver</option>
+              {drivers.map((d) => (
+                <option key={String(d.user_id)} value={String(d.user_id)}>
+                  {String(d.display_name || d.user_id)}
+                </option>
+              ))}
+            </Select>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
+              <Button type="button" variant="secondary" onClick={() => setEditGig(null)}>Cancel</Button>
+              <Button type="submit">Save</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+    </div>
   );
 }

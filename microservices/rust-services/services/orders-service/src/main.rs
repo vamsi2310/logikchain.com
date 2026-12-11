@@ -327,6 +327,9 @@ async fn create_order(
             }
 
             info!(order_id = %order_id, "Order created atomically in SQLite with outbox record");
+            drop(tx);
+            drop(conn);
+            let _ = state.outbox_worker.flush_batch().await;
             (StatusCode::CREATED, Json(order_doc))
         }
         Err(e) => (

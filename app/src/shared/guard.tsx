@@ -21,6 +21,9 @@ function useAuthGate(allowSuspendedProfile: boolean) {
   if (!user) {
     return <Navigate to="/login" state={{ from: loc.pathname }} replace />;
   }
+  if (!profile) {
+    return <SplashScreen />;
+  }
   if (profile?.status === "unauthorized" || profile?.status === "suspended") {
     if (allowSuspendedProfile && (loc.pathname === "/profile" || loc.pathname === "/unauthorized")) {
       return null;
@@ -42,9 +45,9 @@ export function Guard({ app, children }: { app: RoleApp; children: ReactNode }) 
   const { profile } = useSession();
   const block = useAuthGate(false);
   if (block) return block;
-  const role = profile?.role ?? "buyer";
-  if (role !== APP_ROLE[app]) {
-    return <Navigate to={roleHome(role)} replace />;
+  if (!profile) return <SplashScreen />;
+  if (profile.role !== APP_ROLE[app]) {
+    return <Navigate to={roleHome(profile.role)} replace />;
   }
   return <>{children}</>;
 }

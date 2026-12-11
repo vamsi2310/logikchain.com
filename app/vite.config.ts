@@ -22,29 +22,35 @@ export default defineConfig({
     testRunnerPlugin(),
     VitePWA({
       registerType: "prompt",
-      includeAssets: ["icon.svg"],
+      includeAssets: ["logo.png", "logo-mark.png", "favicon-32x32.png", "apple-touch-icon.png", "pwa-192x192.png", "pwa-512x512.png"],
       manifest: {
         name: "Logikchain",
         short_name: "Logikchain",
-        description: "Rural commerce, PUDO credit, and fleet logistics on Rust microservices",
+        description: "Transparency · Community · Efficiency — Rural commerce, PUDO credit, and fleet logistics",
         start_url: "/",
         scope: "/",
         display: "standalone",
         orientation: "portrait-primary",
-        background_color: "#F7F8F6",
-        theme_color: "#166534",
+        background_color: "#F5F9FC",
+        theme_color: "#10182C",
         lang: "en-IN",
         icons: [
           {
-            src: "icon.svg",
-            sizes: "any",
-            type: "image/svg+xml",
+            src: "pwa-192x192.png",
+            sizes: "192x192",
+            type: "image/png",
             purpose: "any",
+          },
+          {
+            src: "pwa-512x512.png",
+            sizes: "512x512",
+            type: "image/png",
+            purpose: "any maskable",
           },
         ],
       },
       workbox: {
-        globPatterns: ["**/*.{js,css,html,svg,woff2,webmanifest}"],
+        globPatterns: ["**/*.{js,css,html,svg,png,woff2,webmanifest}"],
         navigateFallback: "/index.html",
         navigateFallbackDenylist: [/^\/v1\//, /^\/api\//, /^\/health/],
         runtimeCaching: [

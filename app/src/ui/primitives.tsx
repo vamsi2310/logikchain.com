@@ -5,10 +5,10 @@ export type BadgeTone = "neutral" | "accent" | "warning" | "danger" | "info";
 
 const BADGE_CLASSES: Record<BadgeTone, string> = {
   neutral: "bg-[#F0F2EF] text-[#526058] border-[#E2E6E1]",
-  accent: "bg-[#ECFDF3] text-[#166534] border-[#BBF7D0]",
-  warning: "bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]",
+  accent: "bg-[#EBF6FC] text-[#006396] border-[#BAE0F5]",
+  warning: "bg-[#FFF4EB] text-[#B84602] border-[#FCD9BD]",
   danger: "bg-[#FEE2E2] text-[#991B1B] border-[#FECACA]",
-  info: "bg-[#E0F2FE] text-[#075985] border-[#BAE6FD]",
+  info: "bg-[#EBF6FC] text-[#006396] border-[#BAE0F5]",
 };
 
 export function Badge({
@@ -51,7 +51,7 @@ export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   primary:
-    "bg-[#166534] text-white border-[#166534] hover:bg-[#14532D] disabled:bg-[#94A39A] disabled:border-[#94A39A]",
+    "bg-[var(--accent)] text-white border-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:bg-[#94A3B8] disabled:border-[#94A3B8]",
   secondary:
     "bg-white text-[#141A16] border-[#CBD2C9] hover:bg-[#F7F8F6] disabled:text-[#8E9B93]",
   ghost:
@@ -85,7 +85,7 @@ export function Button({
     <button
       type={type}
       disabled={disabled || loading}
-      className={`inline-flex items-center justify-center gap-2 rounded-[10px] border font-semibold whitespace-nowrap transition-colors transition-transform active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#166534] focus-visible:ring-offset-1 disabled:cursor-not-allowed ${sizeClass} ${BUTTON_VARIANTS[variant]} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 rounded-[10px] border font-semibold whitespace-nowrap transition-colors transition-transform active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007CB8] focus-visible:ring-offset-1 disabled:cursor-not-allowed ${sizeClass} ${BUTTON_VARIANTS[variant]} ${className}`}
       {...rest}
     >
       {children}
@@ -220,7 +220,7 @@ export function StatTile({
     <Card padding="p-4" className="flex flex-col justify-between gap-2">
       <div className="flex items-center justify-between text-xs font-medium text-[#526058]">
         <span>{label}</span>
-        {icon && <span className="text-[#166534]">{icon}</span>}
+        {icon && <span className="text-[#007CB8]">{icon}</span>}
       </div>
       <div className="text-2xl font-bold tracking-tight text-[#141A16] tabular-nums">{value}</div>
       {meta && <div className="text-xs text-[#526058]">{meta}</div>}
@@ -282,6 +282,52 @@ export function ErrorBanner({
           <X size={16} />
         </button>
       )}
+    </div>
+  );
+}
+
+
+export function Modal({
+  open,
+  title,
+  subtitle,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  title: string;
+  subtitle?: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  if (!open) return null;
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-[16px] border border-[#E2E6E1] bg-white p-5 sm:p-6 shadow-xl space-y-4">
+        <div className="flex items-start justify-between gap-3 border-b border-[#E2E6E1] pb-3">
+          <div>
+            <h3 className="text-lg font-bold text-[#141A16]">{title}</h3>
+            {subtitle && <p className="text-xs text-[#526058] mt-0.5">{subtitle}</p>}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close modal"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-[8px] border border-[#E2E6E1] text-[#526058] hover:text-[#141A16] text-sm font-bold"
+          >
+            &times;
+          </button>
+        </div>
+        {children}
+      </div>
     </div>
   );
 }

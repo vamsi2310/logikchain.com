@@ -41,7 +41,7 @@ service cloud.firestore {
       return [
         "name", "address", "contactInfo", "location", "villageId",
         "selectedMerchantId", "shopDetails", "gstin", "vehicleNumber",
-        "vehicleType", "permissions"
+        "vehicleType", "permissions", "shiftSchedule", "workingDays"
       ];
     }
 
@@ -57,12 +57,21 @@ service cloud.firestore {
     }
 
     match /UserProfiles/{userId} {
-      allow read: if signedIn() && (uid() == userId || isSupport());
+      allow read: if signedIn() && (
+        uid() == userId ||
+        isSupport() ||
+        resource.data.role == "supplier" ||
+        (isApproved() && role() == "supplier" && resource.data.supplierId == uid())
+      );
       allow update: if signedIn() && uid() == userId
         && !request.resource.data.diff(resource.data).affectedKeys()
           .hasAny(profileForbiddenKeys())
         && onlyKeys(profileSelfServiceKeys());
       allow create, delete: if false;
+    }
+
+    match /UserPii/{userId} {
+      allow read, write: if false;
     }
 
     match /Countries/{id} {

@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Logikchain">
-  <rect width="64" height="64" rx="14" fill="#1B7F3B"/>
-  <path d="M14 40 L32 16 L50 40 H40 V48 H24 V40 Z" fill="#FFFFFF"/>
+  <path d="M10 28 L32 54 L27 32 Z" fill="#10182C"/>
+  <path d="M35 12 L24 32 H32 L29 50 L41 28 H33 Z" fill="#FC700C"/>
+  <path d="M54 28 L32 54 L37 32 Z" fill="#0C9488"/>
 </svg>

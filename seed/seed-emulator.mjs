@@ -25,25 +25,7 @@ async function seed() {
     .replace(/^# Content type: JSON\s*/, '');
   const data = JSON.parse(seedText);
 
-  console.log('Seeding Auth users...');
-  const password = 'emulator-only-password';
-  for (const u of data.users) {
-    try {
-      await auth.getUser(u.id);
-      console.log(`  Auth user ${u.id} (${u.email}) exists`);
-    } catch {
-      await auth.createUser({
-        uid: u.id,
-        email: u.email,
-        password,
-        displayName: u.name,
-        phoneNumber: u.phone,
-      });
-      console.log(`  Auth user ${u.id} (${u.email}) created`);
-    }
-  }
-
-  console.log('Seeding Firestore collections...');
+  console.log('Seeding Firestore collections (no user accounts)...');
   const batch = db.batch();
 
   // 1. Countries
@@ -100,12 +82,7 @@ async function seed() {
     batch.set(db.collection('PlatformSubscriptions').doc(sub.id), sub, { merge: true });
   }
 
-  // 11. UserProfiles
-  for (const u of data.users || []) {
-    batch.set(db.collection('UserProfiles').doc(u.id), u, { merge: true });
-  }
-
-  // 12. Sample product, pamphlet, and gig fixtures for testing
+  // 11. Sample product, pamphlet, and gig fixtures for testing
   const sampleProduct = {
     id: 'product_sample_01',
     productId: 'product_sample_01',

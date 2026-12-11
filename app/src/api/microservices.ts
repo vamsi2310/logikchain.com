@@ -254,14 +254,10 @@ export const rustApi = {
   triggerServiceSync: (id: string) => api.post<{ triggered: boolean; syncedOutbox: number }>(`/health/services/${encodeURIComponent(id)}/sync`),
 
   // Identity (EPIC-01)
-  sendOtp: (body: Record<string, unknown>) => api.post<{ success: boolean; debugCode?: string; message?: string }>("/v1/auth/otp/send", body),
-  verifyOtp: (body: Record<string, unknown>) =>
-    api.post<{ success: boolean; userId: string; token: string; user: Record<string, unknown>; claims: Record<string, unknown> }>(
-      "/v1/auth/otp/verify",
-      body,
-    ),
   bootstrapAuth: (body: Record<string, unknown>) => api.post("/v1/auth/bootstrap", body),
   listUsers: (query?: Record<string, string>) => api.get<{ users: Record<string, unknown>[] }>("/v1/users", query),
+  createUser: (body: Record<string, unknown>) =>
+    api.post<{ success: boolean; userId: string; user: Record<string, unknown>; status: string }>("/v1/users", body),
   getUser: (uid: string) => api.get<{ user: Record<string, unknown> }>(`/v1/users/${encodeURIComponent(uid)}`),
   updateUser: (uid: string, body: Record<string, unknown>) =>
     api.patch<{ success: boolean; user: Record<string, unknown> }>(`/v1/users/${encodeURIComponent(uid)}`, body),
@@ -274,7 +270,28 @@ export const rustApi = {
   suspendUser: (uid: string, body: Record<string, unknown>) => api.post(`/v1/users/${encodeURIComponent(uid)}/suspension`, body),
   restoreUser: (uid: string) => api.delete(`/v1/users/${encodeURIComponent(uid)}/suspension`),
   listSuppliers: () => api.get<{ suppliers: Record<string, unknown>[] }>("/v1/suppliers"),
-  createSupplier: (body: Record<string, unknown>) => api.post("/v1/suppliers", body),
+  createSupplier: (body: Record<string, unknown>) =>
+    api.post<{ success: boolean; supplierId: string; supplier: Record<string, unknown>; user?: Record<string, unknown> }>(
+      "/v1/suppliers",
+      body,
+    ),
+  listSupplierPartners: (supplierId: string) =>
+    api.get<{
+      supplierId: string;
+      drivers: Record<string, unknown>[];
+      merchants: Record<string, unknown>[];
+      partners: Record<string, unknown>[];
+    }>(`/v1/suppliers/${encodeURIComponent(supplierId)}/partners`),
+  createSupplierPartner: (supplierId: string, body: Record<string, unknown>) =>
+    api.post<{ success: boolean; supplierId: string; partner: Record<string, unknown> }>(
+      `/v1/suppliers/${encodeURIComponent(supplierId)}/partners`,
+      body,
+    ),
+  updateSupplierPartner: (supplierId: string, partnerId: string, body: Record<string, unknown>) =>
+    api.patch<{ success: boolean; supplierId: string; partner: Record<string, unknown> }>(
+      `/v1/suppliers/${encodeURIComponent(supplierId)}/partners/${encodeURIComponent(partnerId)}`,
+      body,
+    ),
   requestDataExport: () => api.post<{ success: boolean; requestId: string; status: string; snapshot?: unknown }>("/v1/me/data-export", {}),
   requestDeletion: (body: Record<string, unknown>) => api.post<{ success: boolean; requestId: string; status: string }>("/v1/me/deletion", body),
   getDelegatedAccess: (supplierId: string) => api.get<{ grants: Record<string, unknown>[] }>(`/v1/suppliers/${encodeURIComponent(supplierId)}/delegated-access`),
@@ -287,6 +304,8 @@ export const rustApi = {
   upsertRoute: (routeId: string, body: Record<string, unknown>) => api.put(`/v1/routes/${encodeURIComponent(routeId)}`, body),
   listGigs: (query?: Record<string, string>) => api.get<{ gigs: ApiGig[] }>("/v1/gigs", query),
   createGig: (body: Record<string, unknown>) => api.post<{ success: boolean; gigId: string; gig: ApiGig }>("/v1/gigs", body),
+  updateGig: (gigId: string, body: Record<string, unknown>) =>
+    api.patch<{ success: boolean; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}`, body),
   acknowledgeGig: (gigId: string, body?: Record<string, unknown>) =>
     api.post<{ success: boolean; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}:acknowledge`, body || {}),
   startGig: (gigId: string, body: Record<string, unknown>) =>
@@ -300,12 +319,17 @@ export const rustApi = {
     api.patch<{ success: boolean; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}/driver`, body),
 
   // Pamphlets & Products (EPIC-04)
-  listPamphlets: () => api.get<{ pamphlets: Record<string, unknown>[]; items: ApiSku[]; skus: ApiSku[] }>("/v1/pamphlets"),
+  listPamphlets: (query?: Record<string, string>) =>
+    api.get<{ pamphlets: Record<string, unknown>[]; items: ApiSku[]; skus: ApiSku[] }>("/v1/pamphlets", query),
   pamphletFeed: (query?: Record<string, string>) =>
     api.get<{ pamphlets: Record<string, unknown>[]; items: ApiSku[]; skus: ApiSku[] }>("/v1/pamphlets/feed", query),
   publishPamphlet: (body: Record<string, unknown>) => api.post("/v1/pamphlets", body),
-  listProducts: () => api.get<{ products: ApiSku[] }>("/v1/products"),
+  updatePamphlet: (pamphletId: string, body: Record<string, unknown>) =>
+    api.patch(`/v1/pamphlets/${encodeURIComponent(pamphletId)}`, body),
+  listProducts: (query?: Record<string, string>) => api.get<{ products: ApiSku[] }>("/v1/products", query),
   createProduct: (body: Record<string, unknown>) => api.post<{ success: boolean; product: ApiSku }>("/v1/products", body),
+  updateProduct: (skuId: string, body: Record<string, unknown>) =>
+    api.patch<{ success: boolean; product: ApiSku }>(`/v1/products/${encodeURIComponent(skuId)}`, body),
   adjustProductStock: (skuId: string, body: Record<string, unknown>) =>
     api.post<{ success: boolean; product: ApiSku }>(`/v1/products/${encodeURIComponent(skuId)}/stock`, body),
 

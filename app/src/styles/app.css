@@ -2,28 +2,33 @@
 
 :root {
   color-scheme: light;
-  --bg-canvas: #f7f8f6;
+  --bg-canvas: #f5f9fc;
   --bg-surface: #ffffff;
-  --bg-subtle: #f0f2ef;
-  --border: #e2e6e1;
-  --border-strong: #cbd2c9;
+  --bg-subtle: #edf2f7;
+  --border: #dce4ec;
+  --border-strong: #c3cfd9;
 
-  --ink: #141a16;
-  --ink-muted: #526058;
-  --ink-subtle: #6e7c74;
+  --ink: #10182c;
+  --ink-muted: #475569;
+  --ink-subtle: #64748b;
 
-  --accent: #166534;
-  --accent-hover: #14532d;
+  --accent: #007cb8;
+  --accent-hover: #006396;
   --accent-ink: #ffffff;
-  --accent-wash: #ecfdf3;
-  --accent-border: #bbf7d0;
+  --accent-wash: #ebf6fc;
+  --accent-border: #bae0f5;
+
+  --brand-navy: #10182c;
+  --brand-blue: #007cb8;
+  --brand-teal: #0c9488;
+  --brand-orange: #fc700c;
 
   --danger: #b91c1c;
   --danger-wash: #fee2e2;
-  --warning: #b45309;
-  --warning-wash: #fef3c7;
-  --info: #0369a1;
-  --info-wash: #e0f2fe;
+  --warning: #c85000;
+  --warning-wash: #fff4eb;
+  --info: #007cb8;
+  --info-wash: #ebf6fc;
 
   --radius-control: 8px;
   --radius-card: 12px;

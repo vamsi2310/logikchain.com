@@ -10,15 +10,9 @@
   "scripts": {
     "build": "npm run build --workspaces",
     "start:local": "node scripts/start-local.mjs",
-    "start:local:node": "node scripts/start-local.mjs --node-mesh",
     "test": "npm run test --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
-    "docker:build-all": "powershell -ExecutionPolicy Bypass -File ../devops/scripts/microservices/build-all.ps1",
-    "docker:build-rust": "powershell -ExecutionPolicy Bypass -File ../devops/scripts/microservices/build-all.ps1 -SkipGateway -SkipBridge",
-    "docker:build-bridge": "docker build -t logikchain/firebase-bridge:latest -f ../devops/docker/Dockerfile.firebase-bridge .",
-    "k8s:setup": "powershell -ExecutionPolicy Bypass -File ../devops/scripts/setup/setup-local-k8s.ps1",
-    "k8s:deploy": "kubectl apply -f ../devops/k8s/local/03-all-services-local.yaml",
-    "k8s:status": "kubectl get pods -n logikchain-backend -o wide"
+    "deploy:all": "powershell -ExecutionPolicy Bypass -File scripts/deploy-all.ps1"
   },
   "engines": {
     "node": ">=22"

@@ -160,7 +160,7 @@ export function StatusAndMicroservicesPage({ mode = "status" }: { mode?: "status
                   </div>
                   <div>
                     <div className="text-[#526058]">Outbox Synced</div>
-                    <div className="font-semibold text-[#166534] tabular-nums">
+                    <div className="font-semibold text-[#0C9488] tabular-nums">
                       {svc.firebase.outboxSynced}
                     </div>
                   </div>

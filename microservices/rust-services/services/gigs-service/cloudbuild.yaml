@@ -1,0 +1,17 @@
+﻿steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-f'
+      - 'Dockerfile.rust-service'
+      - '--build-arg'
+      - 'SERVICE_NAME=gigs-service'
+      - '--build-arg'
+      - 'PORT=4003'
+      - '-t'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/logikchain-microservices/gigs-service-rust:latest'
+      - '.'
+images:
+  - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/logikchain-microservices/gigs-service-rust:latest'
+substitutions:
+  _REGION: asia-south1

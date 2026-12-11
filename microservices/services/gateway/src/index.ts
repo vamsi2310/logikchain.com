@@ -26,10 +26,33 @@ dotenv.config();
 
 const app = express();
 
+const DEFAULT_CORS_ORIGINS = [
+  'https://logikchain-com.web.app',
+  'https://logikchain-com.firebaseapp.com',
+  'https://logikchain.com',
+  'https://test.logikchain.com',
+];
+
+const configuredOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const allowedOrigins = new Set([...DEFAULT_CORS_ORIGINS, ...configuredOrigins]);
+
 app.use(helmet());
 app.use(
   cors({
-    origin: '*',
+    origin: (origin, callback) => {
+      if (!origin) return callback(null, true);
+      if (allowedOrigins.has(origin)) return callback(null, true);
+      if (
+        process.env.NODE_ENV !== 'production' &&
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+      ) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Origin ${origin} not allowed by CORS`));
+    },
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: [
       'Authorization',
@@ -104,6 +127,66 @@ function supplierProxyMiddleware(req: any, res: any, next: any) {
   next();
 }
 
+const PORT = process.env.PORT || 8080;
+
+// Cache Cloud Run OIDC ID tokens per audience URL for service-to-service IAM auth
+const oidcTokenCache = new Map<string, { token: string; expiresAt: number }>();
+
+async function getCloudRunIdToken(targetUrl: string): Promise<string | null> {
+  if (!targetUrl.startsWith('https://')) {
+    return null;
+  }
+
+  let audience: string;
+  try {
+    audience = new URL(targetUrl).origin;
+  } catch {
+    return null;
+  }
+
+  const cached = oidcTokenCache.get(audience);
+  if (cached && cached.expiresAt > Date.now() + 60_000) {
+    return cached.token;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1000);
+    const metadataUrl =
+      `http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${encodeURIComponent(audience)}`;
+    const resp = await fetch(metadataUrl, {
+      headers: { 'Metadata-Flavor': 'Google' },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!resp.ok) {
+      return null;
+    }
+
+    const token = (await resp.text()).trim();
+    if (!token) {
+      return null;
+    }
+
+    let expiresAt = Date.now() + 50 * 60_000;
+    try {
+      const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+      if (typeof payload.exp === 'number') {
+        expiresAt = payload.exp * 1000;
+      }
+    } catch {
+      // keep default 50m TTL
+    }
+
+    oidcTokenCache.set(audience, { token, expiresAt });
+    return token;
+  } catch {
+    // Not running on GCP / metadata server unavailable (e.g. local dev)
+    return null;
+  }
+}
+
 // Health check endpoint
 app.get('/health', (req, res) => {
   res.status(200).json({
@@ -132,14 +215,23 @@ app.get('/health/services', async (req, res) => {
     { id: 'socialConnect', epic: 'EPIC-13', name: 'Social Connect & Notifications', port: 4012, url: SERVICE_TARGETS.socialConnect, db: 'social_db', firestoreCollection: 'NotificationPreferences', firebaseTarget: 'FCM & Preferences' },
   ];
 
+  const probeTimeoutMs = Number(process.env.HEALTH_PROBE_TIMEOUT_MS) || 8000;
+
   const results = await Promise.all(
     serviceConfigs.map(async (svc) => {
       const startTime = Date.now();
       try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 1200);
-        const endpoint = svc.id === 'gateway' ? 'http://localhost:8080/health' : `${svc.url}/health`;
-        const resp = await fetch(endpoint, { signal: controller.signal });
+        const timeoutId = setTimeout(() => controller.abort(), probeTimeoutMs);
+        const endpoint = svc.id === 'gateway' ? `http://localhost:${PORT}/health` : `${svc.url}/health`;
+        const headers: Record<string, string> = {};
+        if (svc.id !== 'gateway') {
+          const idToken = await getCloudRunIdToken(svc.url);
+          if (idToken) {
+            headers['Authorization'] = `Bearer ${idToken}`;
+          }
+        }
+        const resp = await fetch(endpoint, { headers, signal: controller.signal });
         clearTimeout(timeoutId);
         const latencyMs = Date.now() - startTime;
         let data: any = {};
@@ -159,9 +251,14 @@ app.get('/health/services', async (req, res) => {
 
         const isRust = svc.id !== 'gateway';
         const runtime = data.runtime || (isRust ? 'rust-axum' : 'node-express');
-        const dbEngine = isRust ? 'sqlite' : 'firestore';
-        const dbType = dbEngine === 'sqlite' ? 'SQLite (WAL)' : 'Firestore CDC Mesh';
-        const dbName = dbEngine === 'sqlite' ? `${svc.id}.db` : svc.db;
+        const dbEngine = data.database?.engine || (isRust ? 'sqlite' : 'firestore');
+        const dbType =
+          dbEngine === 'cloud-firestore'
+            ? 'Cloud Firestore'
+            : dbEngine === 'sqlite'
+              ? 'SQLite (WAL)'
+              : 'Firestore CDC Mesh';
+        const dbName = data.database?.name || (dbEngine === 'sqlite' ? `${svc.id}.db` : svc.db);
 
         return {
           id: svc.id,
@@ -211,7 +308,7 @@ app.get('/health/services', async (req, res) => {
           httpStatus: null,
           latencyMs: Date.now() - startTime,
           lastChecked: new Date().toISOString(),
-          error: err.name === 'AbortError' ? 'Connection timeout (>1200ms)' : 'Service offline or port closed',
+          error: err.name === 'AbortError' ? `Connection timeout (>${probeTimeoutMs}ms)` : 'Service offline or port closed',
           database: {
             name: dbName,
             type: dbType,
@@ -266,7 +363,7 @@ const SERVICE_TARGETS = {
 
 // Helper to construct microservice proxy (preserves full /v1/... path expected by Rust Axum services)
 function proxyFor(targetUrl: string, _pathPrefix: string) {
-  return createProxyMiddleware({
+  const proxy = createProxyMiddleware({
     target: targetUrl,
     changeOrigin: true,
     pathRewrite: (_path, req: any) => (req.originalUrl || req.url).replace(/^\/api(?=\/v1\/)/, ''),
@@ -286,6 +383,9 @@ function proxyFor(targetUrl: string, _pathPrefix: string) {
         if (req.headers['x-supplier-context']) {
           proxyReq.setHeader('x-supplier-context', req.headers['x-supplier-context']);
         }
+        if (req.cloudRunIdToken) {
+          proxyReq.setHeader('x-serverless-authorization', `Bearer ${req.cloudRunIdToken}`);
+        }
       },
       error: (err, req, res: any) => {
         logger.error({ err: err.message, targetUrl }, 'Proxy forwarding error');
@@ -297,6 +397,14 @@ function proxyFor(targetUrl: string, _pathPrefix: string) {
       },
     },
   });
+
+  return async (req: any, res: any, next: any) => {
+    const idToken = await getCloudRunIdToken(targetUrl);
+    if (idToken) {
+      req.cloudRunIdToken = idToken;
+    }
+    return proxy(req, res, next);
+  };
 }
 
 // Trigger manual outbox sync on a specific downstream microservice
@@ -307,7 +415,12 @@ app.post('/health/services/:id/sync', async (req, res) => {
     return res.status(404).json({ error: { code: 'NOT_FOUND', message: `Unknown service '${req.params.id}'` } });
   }
   try {
-    const resp = await fetch(`${target}/sync/trigger`, { method: 'POST' });
+    const headers: Record<string, string> = {};
+    const idToken = await getCloudRunIdToken(target);
+    if (idToken) {
+      headers['Authorization'] = `Bearer ${idToken}`;
+    }
+    const resp = await fetch(`${target}/sync/trigger`, { method: 'POST', headers });
     const data = await resp.json();
     return res.status(resp.status).json({ service: id, ...data });
   } catch {
@@ -323,13 +436,13 @@ app.use('/api/v1/social/webhook', proxyFor(SERVICE_TARGETS.socialConnect, '/api/
 app.use('/api/v1/config/catalog', proxyFor(SERVICE_TARGETS.config, '/api/v1/config'));
 app.use('/v1/config/catalog', proxyFor(SERVICE_TARGETS.config, '/v1/config'));
 app.use('/v1/config/hierarchy', proxyFor(SERVICE_TARGETS.config, '/v1/config'));
-app.use('/v1/auth', [appCheckMiddleware], proxyFor(SERVICE_TARGETS.identity, '/v1'));
-app.use('/api/v1/auth', [appCheckMiddleware], proxyFor(SERVICE_TARGETS.identity, '/api/v1'));
 
 // Protected Routes: Require App Check (Web/Android/iOS) + Firebase Auth + Support Proxy Check
 const protectedMiddlewares = [appCheckMiddleware, authMiddleware(), supplierProxyMiddleware];
 
 // Identity Service (:4001)
+app.use('/v1/auth', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
+app.use('/api/v1/auth', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/api/v1'));
 app.use('/api/v1/identity', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/api/v1/identity'));
 app.use('/v1/users', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
 app.use('/v1/buyers', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
@@ -423,7 +536,6 @@ app.use('*', (req, res) => {
   res.status(404).json({ error: { code: 'NOT_FOUND', message: `Route not found on API Gateway: ${req.originalUrl}` } });
 });
 
-const PORT = process.env.PORT || 8080;
 app.listen(PORT, () => {
   logger.info(`Logikchain API Gateway running on port ${PORT} serving Web PWA, Android, and iOS`);
 });

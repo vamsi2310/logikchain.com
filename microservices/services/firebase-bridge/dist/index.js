@@ -147,6 +147,142 @@ app.post('/v1/bridge/storage/sign-download', async (req, res) => {
         return res.status(500).json({ error: err.message });
     }
 });
+/**
+ * Resolves or initializes a user's identity in Firebase Auth + Firestore
+ */
+app.post('/v1/bridge/identity/bootstrap', async (req, res) => {
+    try {
+        const { uid, phone, displayName, email } = req.body || {};
+        if (!uid || typeof uid !== 'string') {
+            return res.status(400).json({ error: 'uid is required' });
+        }
+        const result = await bridge.bootstrapIdentity({ uid, phone, displayName, email });
+        return res.json(result);
+    }
+    catch (err) {
+        common_1.logger.error({ err }, 'Error bootstrapping identity in Firebase');
+        return res.status(500).json({ error: err.message || 'Failed to bootstrap identity' });
+    }
+});
+/**
+ * Lists user profiles from Firestore UserProfiles
+ */
+app.get('/v1/bridge/identity/users', async (req, res) => {
+    try {
+        const role = typeof req.query.role === 'string' ? req.query.role : undefined;
+        const villageId = typeof req.query.villageId === 'string' ? req.query.villageId : undefined;
+        const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+        const users = await bridge.listIdentityUsers({ role, villageId, status });
+        return res.json({ success: true, users });
+    }
+    catch (err) {
+        common_1.logger.error({ err }, 'Error listing identity users from Firebase');
+        return res.status(500).json({ error: err.message || 'Failed to list users' });
+    }
+});
+/**
+ * Fetches authoritative user profile and role from Firebase Auth + Firestore
+ */
+app.get('/v1/bridge/identity/users/:uid', async (req, res) => {
+    try {
+        const uid = String(req.params.uid);
+        const user = await bridge.getIdentityUser(uid);
+        if (!user) {
+            return res.status(404).json({ error: 'User not found in Firebase' });
+        }
+        return res.json({ success: true, user });
+    }
+    catch (err) {
+        common_1.logger.error({ err }, 'Error fetching identity user from Firebase');
+        return res.status(500).json({ error: err.message || 'Failed to fetch user' });
+    }
+});
+/**
+ * Updates mutable user profile fields in Firestore UserProfiles
+ */
+app.patch('/v1/bridge/identity/users/:uid', async (req, res) => {
+    try {
+        const uid = String(req.params.uid);
+        const user = await bridge.updateIdentityUser(uid, req.body || {});
+        if (!user) {
+            return res.status(404).json({ error: 'User not found in Firebase' });
+        }
+        return res.json({ success: true, user });
+    }
+    catch (err) {
+        common_1.logger.error({ err }, 'Error updating identity user in Firebase');
+        return res.status(500).json({ error: err.message || 'Failed to update user' });
+    }
+});
+/**
+ * Generic Firestore CRUD/query endpoints for domain microservices
+ */
+app.get('/v1/bridge/firestore/:collection', async (req, res) => {
+    try {
+        const collection = String(req.params.collection);
+        const filters = {};
+        for (const [k, v] of Object.entries(req.query)) {
+            if (k === 'limit' || typeof v !== 'string')
+                continue;
+            filters[k] = v;
+        }
+        const limit = typeof req.query.limit === 'string' ? Math.min(Number(req.query.limit) || 100, 500) : 100;
+        const docs = await bridge.queryCollection(collection, filters, limit);
+        return res.json({ success: true, items: docs });
+    }
+    catch (err) {
+        common_1.logger.error({ err }, 'Error querying Firestore collection');
+        return res.status(500).json({ error: err.message || 'Failed to query Firestore' });
+    }
+});
+app.get('/v1/bridge/firestore/:collection/:docId', async (req, res) => {
+    try {
+        const doc = await bridge.getDoc(String(req.params.collection), String(req.params.docId));
+        if (!doc)
+            return res.status(404).json({ error: 'Document not found' });
+        return res.json({ success: true, item: doc });
+    }
+    catch (err) {
+        common_1.logger.error({ err }, 'Error reading Firestore document');
+        return res.status(500).json({ error: err.message || 'Failed to read document' });
+    }
+});
+app.post('/v1/bridge/firestore/:collection', async (req, res) => {
+    try {
+        const body = (req.body || {});
+        const docId = typeof body.id === 'string' && body.id ? body.id : undefined;
+        const doc = await bridge.upsertDoc(String(req.params.collection), docId, body);
+        return res.status(201).json({ success: true, id: doc.id, item: doc });
+    }
+    catch (err) {
+        common_1.logger.error({ err }, 'Error writing Firestore document');
+        return res.status(500).json({ error: err.message || 'Failed to write document' });
+    }
+});
+app.patch('/v1/bridge/firestore/:collection/:docId', async (req, res) => {
+    try {
+        const doc = await bridge.patchDoc(String(req.params.collection), String(req.params.docId), (req.body || {}));
+        if (!doc)
+            return res.status(404).json({ error: 'Document not found' });
+        return res.json({ success: true, item: doc });
+    }
+    catch (err) {
+        common_1.logger.error({ err }, 'Error patching Firestore document');
+        return res.status(500).json({ error: err.message || 'Failed to patch document' });
+    }
+});
+app.delete('/v1/bridge/firestore/:collection/:docId', async (req, res) => {
+    try {
+        const deleted = await bridge.deleteDoc(String(req.params.collection), String(req.params.docId));
+        if (!deleted)
+            return res.status(404).json({ error: 'Document not found' });
+        return res.json({ success: true });
+    }
+    catch (err) {
+        common_1.logger.error({ err }, 'Error deleting Firestore document');
+        return res.status(500).json({ error: err.message || 'Failed to delete document' });
+    }
+});
 app.listen(port, () => {
     common_1.logger.info({ port }, 'Firebase Sync Bridge listening for microservice outboxes');
 });

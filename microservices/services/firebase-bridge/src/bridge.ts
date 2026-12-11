@@ -1,5 +1,3 @@
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 import * as admin from 'firebase-admin';
 import { getFirebaseAdmin, logger } from '@logikchain/common';
 
@@ -15,7 +13,7 @@ export interface OutboxEventPayload {
 }
 
 export interface BridgeStats {
-  mode: 'local-no-firebase' | 'firebase';
+  mode: 'firebase';
   totalOutboxProcessed: number;
   totalOutboxSucceeded: number;
   totalOutboxFailed: number;
@@ -27,22 +25,15 @@ export interface BridgeStats {
 export class FirebaseBridge {
   private firestore: any;
   private storage: any;
+  private auth: any;
   private defaultBucket: string;
-  private localMode: boolean;
-  private localSinkPath: string;
   private stats: BridgeStats;
 
   constructor() {
-    this.localMode =
-      process.env.LOCAL_NO_FIREBASE === 'true' ||
-      process.env.DISABLE_FIREBASE === 'true';
     this.defaultBucket = process.env.FIREBASE_STORAGE_BUCKET || 'logikchain-com.firebasestorage.app';
-    this.localSinkPath =
-      process.env.LOCAL_OUTBOX_LOG_PATH ||
-      path.resolve(process.cwd(), '.local-data', 'bridge-outbox.jsonl');
 
     this.stats = {
-      mode: this.localMode ? 'local-no-firebase' : 'firebase',
+      mode: 'firebase',
       totalOutboxProcessed: 0,
       totalOutboxSucceeded: 0,
       totalOutboxFailed: 0,
@@ -51,15 +42,10 @@ export class FirebaseBridge {
       inboundEventsDispatched: 0,
     };
 
-    if (this.localMode) {
-      fs.mkdirSync(path.dirname(this.localSinkPath), { recursive: true });
-      logger.info({ localSinkPath: this.localSinkPath }, 'Bridge running in LOCAL_NO_FIREBASE mode (no Firestore/GCS required)');
-      return;
-    }
-
     const adminApp = getFirebaseAdmin();
     this.firestore = adminApp.firestore();
     this.storage = adminApp.storage();
+    this.auth = adminApp.auth();
   }
 
   /**
@@ -71,19 +57,6 @@ export class FirebaseBridge {
   }> {
     if (!events || events.length === 0) {
       return { syncedIds: [], failedIds: [] };
-    }
-
-    if (this.localMode) {
-      const syncedIds: string[] = [];
-      const lines = events.map((event) => {
-        syncedIds.push(event.id);
-        return JSON.stringify({ ...event, _syncedAt: new Date().toISOString() });
-      });
-      fs.appendFileSync(this.localSinkPath, `${lines.join('\n')}\n`, 'utf8');
-      this.stats.totalOutboxProcessed += events.length;
-      this.stats.totalOutboxSucceeded += syncedIds.length;
-      this.stats.lastSyncAt = new Date().toISOString();
-      return { syncedIds, failedIds: [] };
     }
 
     const syncedIds: string[] = [];
@@ -132,7 +105,7 @@ export class FirebaseBridge {
   }
 
   /**
-   * Generates a signed upload URL (or local mock upload URL in LOCAL_NO_FIREBASE mode)
+   * Generates a signed upload URL
    */
   public async generateSignedUploadUrl(options: {
     filePath: string;
@@ -141,14 +114,6 @@ export class FirebaseBridge {
     expiresInMinutes?: number;
   }): Promise<{ uploadUrl: string; storagePath: string; expiresAt: string }> {
     const expiresAt = new Date(Date.now() + (options.expiresInMinutes || 15) * 60 * 1000);
-    if (this.localMode) {
-      this.stats.storageUrlsGenerated += 1;
-      return {
-        uploadUrl: `http://localhost:${process.env.PORT || 4050}/local-storage/${encodeURIComponent(options.filePath)}`,
-        storagePath: `local://${options.filePath}`,
-        expiresAt: expiresAt.toISOString(),
-      };
-    }
 
     const bucket = this.storage.bucket(options.bucketName || this.defaultBucket);
     const file = bucket.file(options.filePath);
@@ -168,7 +133,7 @@ export class FirebaseBridge {
   }
 
   /**
-   * Generates a signed download URL (or local mock URL in LOCAL_NO_FIREBASE mode)
+   * Generates a signed download URL
    */
   public async generateSignedDownloadUrl(options: {
     filePath: string;
@@ -176,13 +141,6 @@ export class FirebaseBridge {
     expiresInMinutes?: number;
   }): Promise<{ downloadUrl: string; expiresAt: string }> {
     const expiresAt = new Date(Date.now() + (options.expiresInMinutes || 60) * 60 * 1000);
-    if (this.localMode) {
-      this.stats.storageUrlsGenerated += 1;
-      return {
-        downloadUrl: `http://localhost:${process.env.PORT || 4050}/local-storage/${encodeURIComponent(options.filePath)}`,
-        expiresAt: expiresAt.toISOString(),
-      };
-    }
 
     const bucket = this.storage.bucket(options.bucketName || this.defaultBucket);
     const file = bucket.file(options.filePath);
@@ -200,18 +158,13 @@ export class FirebaseBridge {
   }
 
   /**
-   * Sets up a real-time listener on Firestore (skipped in LOCAL_NO_FIREBASE mode)
+   * Sets up a real-time listener on Firestore
    */
   public setupInboundListener(
     collection: string,
     targetServiceUrl: string,
     onMutateFilter?: (docData: any) => boolean
   ): () => void {
-    if (this.localMode) {
-      logger.info({ collection }, 'Skipping Firestore inbound listener in LOCAL_NO_FIREBASE mode');
-      return () => undefined;
-    }
-
     logger.info({ collection, targetServiceUrl }, 'Initializing Firestore inbound snapshot listener');
 
     const unsubscribe = this.firestore.collection(collection).onSnapshot(
@@ -224,9 +177,14 @@ export class FirebaseBridge {
             }
 
             try {
+              const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+              const idToken = await this.getCloudRunIdToken(targetServiceUrl);
+              if (idToken) {
+                headers['Authorization'] = `Bearer ${idToken}`;
+              }
               const response = await fetch(`${targetServiceUrl}/internal/sync-inbound`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers,
                 body: JSON.stringify({
                   id: change.doc.id,
                   collection,
@@ -263,5 +221,289 @@ export class FirebaseBridge {
 
   public getStats(): BridgeStats {
     return { ...this.stats };
+  }
+
+  private async getCloudRunIdToken(targetUrl: string): Promise<string | null> {
+    if (!targetUrl.startsWith('https://')) {
+      return null;
+    }
+    try {
+      const audience = new URL(targetUrl).origin;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1500);
+      const resp = await fetch(
+        `http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${encodeURIComponent(audience)}`,
+        { headers: { 'Metadata-Flavor': 'Google' }, signal: controller.signal }
+      );
+      clearTimeout(timer);
+      if (!resp.ok) return null;
+      const token = (await resp.text()).trim();
+      return token || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Resolves or initializes a user's identity in Firebase Auth + Firestore,
+   * always preserving an existing user's role from Firebase custom claims or UserProfiles.
+   */
+  public async bootstrapIdentity(options: {
+    uid: string;
+    phone?: string;
+    displayName?: string;
+    email?: string;
+  }): Promise<{
+    success: true;
+    isNewUser: boolean;
+    user: Record<string, unknown>;
+    claims: { role: string; status: string; officialClient: string };
+  }> {
+    const { uid } = options;
+    const authUser = await this.auth.getUser(uid);
+    const profileRef = this.firestore.collection('UserProfiles').doc(uid);
+    const profileSnap = await profileRef.get();
+    const existingData = profileSnap.exists ? (profileSnap.data() || {}) : {};
+
+    const claimRole = typeof authUser.customClaims?.role === 'string' ? authUser.customClaims.role : undefined;
+    const profileRole = typeof existingData.role === 'string' ? existingData.role : undefined;
+    const role = claimRole || profileRole || 'buyer';
+
+    const claimStatus = typeof authUser.customClaims?.status === 'string' ? authUser.customClaims.status : undefined;
+    const profileStatus = typeof existingData.status === 'string' ? existingData.status : undefined;
+    const status = claimStatus || profileStatus || 'active';
+
+    const isNewUser = !profileSnap.exists && !claimRole;
+    const phone = options.phone || authUser.phoneNumber || (existingData.phone_number as string | undefined) || null;
+    const displayName =
+      (existingData.display_name as string | undefined) ||
+      options.displayName ||
+      authUser.displayName ||
+      (phone ? `User ${phone.slice(-4)}` : 'Logikchain User');
+    const now = new Date().toISOString().replace('T', ' ').slice(0, 19);
+
+    if (claimRole !== role || claimStatus !== status) {
+      await this.auth.setCustomUserClaims(uid, {
+        ...(authUser.customClaims || {}),
+        role,
+        status,
+      });
+    }
+
+    const userDoc: Record<string, unknown> = {
+      ...existingData,
+      user_id: uid,
+      display_name: displayName,
+      role,
+      status,
+      official_client: (existingData.official_client as string) || 'pwa',
+      village_id: (existingData.village_id as string) || 'vil_ongole_01',
+      locale: (existingData.locale as string) || 'en',
+      updated_at: now,
+    };
+    if (!profileSnap.exists) {
+      userDoc.created_at = now;
+    }
+    if (options.email || authUser.email) {
+      userDoc.email = options.email || authUser.email;
+    }
+
+    await profileRef.set(userDoc, { merge: true });
+
+    if (phone) {
+      await this.firestore.collection('UserPii').doc(uid).set(
+        {
+          user_id: uid,
+          phone_number: phone,
+          updated_at: now,
+        },
+        { merge: true }
+      );
+    }
+
+    return {
+      success: true,
+      isNewUser,
+      user: {
+        ...userDoc,
+        phone_number: phone,
+      },
+      claims: {
+        role,
+        status,
+        officialClient: String(userDoc.official_client),
+      },
+    };
+  }
+
+  /**
+   * Fetches authoritative user profile and role from Firebase Auth + Firestore.
+   */
+  public async getIdentityUser(uid: string): Promise<Record<string, unknown> | null> {
+    let authUser: admin.auth.UserRecord | null = null;
+    try {
+      authUser = await this.auth.getUser(uid);
+    } catch (err: any) {
+      if (err?.code !== 'auth/user-not-found') {
+        throw err;
+      }
+    }
+
+    const profileSnap = await this.firestore.collection('UserProfiles').doc(uid).get();
+    if (!authUser && !profileSnap.exists) {
+      return null;
+    }
+
+    const data = profileSnap.exists ? (profileSnap.data() || {}) : {};
+    const claimRole = typeof authUser?.customClaims?.role === 'string' ? authUser.customClaims.role : undefined;
+    const profileRole = typeof data.role === 'string' ? data.role : undefined;
+    const role = claimRole || profileRole || 'buyer';
+
+    const claimStatus = typeof authUser?.customClaims?.status === 'string' ? authUser.customClaims.status : undefined;
+    const profileStatus = typeof data.status === 'string' ? data.status : undefined;
+    const status = claimStatus || profileStatus || 'active';
+
+    return {
+      ...data,
+      user_id: uid,
+      phone_number: authUser?.phoneNumber || data.phone_number || null,
+      display_name: data.display_name || authUser?.displayName || 'Logikchain User',
+      email: data.email || authUser?.email,
+      role,
+      status,
+      official_client: data.official_client || 'pwa',
+      village_id: data.village_id || 'vil_ongole_01',
+    };
+  }
+
+  /**
+   * Updates mutable profile fields in Firestore UserProfiles (never mutating role).
+   */
+  public async updateIdentityUser(
+    uid: string,
+    updates: Record<string, unknown>
+  ): Promise<Record<string, unknown> | null> {
+    const existing = await this.getIdentityUser(uid);
+    if (!existing) {
+      return null;
+    }
+
+    const allowed: Record<string, unknown> = {
+      updated_at: new Date().toISOString().replace('T', ' ').slice(0, 19),
+    };
+    if (typeof updates.name === 'string' && updates.name.trim()) {
+      allowed.display_name = updates.name.trim();
+    }
+    if (typeof updates.displayName === 'string' && updates.displayName.trim()) {
+      allowed.display_name = updates.displayName.trim();
+    }
+    if (typeof updates.villageId === 'string' && updates.villageId.trim()) {
+      allowed.village_id = updates.villageId.trim();
+    }
+    if (typeof updates.locale === 'string' && updates.locale.trim()) {
+      allowed.locale = updates.locale.trim();
+    }
+    if (typeof updates.shopDetails === 'string') {
+      allowed.shop_details = updates.shopDetails;
+    }
+    if (typeof updates.vehicleNumber === 'string') {
+      allowed.vehicle_number = updates.vehicleNumber;
+    }
+
+    await this.firestore.collection('UserProfiles').doc(uid).set(allowed, { merge: true });
+    return {
+      ...existing,
+      ...allowed,
+    };
+  }
+
+  /**
+   * Lists user profiles from Firestore UserProfiles with optional filters.
+   */
+  public async listIdentityUsers(filters?: {
+    role?: string;
+    villageId?: string;
+    status?: string;
+  }): Promise<Record<string, unknown>[]> {
+    let query: any = this.firestore.collection('UserProfiles');
+    if (filters?.role) {
+      query = query.where('role', '==', filters.role);
+    }
+    if (filters?.villageId) {
+      query = query.where('village_id', '==', filters.villageId);
+    }
+    if (filters?.status) {
+      query = query.where('status', '==', filters.status);
+    }
+    const snap = await query.limit(100).get();
+    return snap.docs.map((doc: any) => ({
+      user_id: doc.id,
+      ...(doc.data() || {}),
+    }));
+  }
+
+  /**
+   * Generic Firestore collection query for domain microservices.
+   */
+  public async queryCollection(
+    collectionName: string,
+    filters: Record<string, string> = {},
+    limitCount = 100
+  ): Promise<Record<string, unknown>[]> {
+    let query: any = this.firestore.collection(collectionName);
+    for (const [key, val] of Object.entries(filters)) {
+      if (val !== undefined && val !== '') {
+        query = query.where(key, '==', val);
+      }
+    }
+    const snap = await query.limit(limitCount).get();
+    return snap.docs.map((doc: any) => ({
+      id: doc.id,
+      ...(doc.data() || {}),
+    }));
+  }
+
+  public async getDoc(collectionName: string, docId: string): Promise<Record<string, unknown> | null> {
+    const snap = await this.firestore.collection(collectionName).doc(docId).get();
+    if (!snap.exists) return null;
+    return { id: snap.id, ...(snap.data() || {}) };
+  }
+
+  public async upsertDoc(
+    collectionName: string,
+    docId: string | undefined,
+    data: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    const ref = docId
+      ? this.firestore.collection(collectionName).doc(docId)
+      : this.firestore.collection(collectionName).doc();
+    const payload = {
+      ...data,
+      id: ref.id,
+      _updatedAt: new Date().toISOString(),
+    };
+    await ref.set(payload, { merge: true });
+    return payload;
+  }
+
+  public async patchDoc(
+    collectionName: string,
+    docId: string,
+    data: Record<string, unknown>
+  ): Promise<Record<string, unknown> | null> {
+    const ref = this.firestore.collection(collectionName).doc(docId);
+    const snap = await ref.get();
+    if (!snap.exists) return null;
+    const updates = { ...data, _updatedAt: new Date().toISOString() };
+    await ref.set(updates, { merge: true });
+    return { id: ref.id, ...(snap.data() || {}), ...updates };
+  }
+
+  public async deleteDoc(collectionName: string, docId: string): Promise<boolean> {
+    const ref = this.firestore.collection(collectionName).doc(docId);
+    const snap = await ref.get();
+    if (!snap.exists) return false;
+    await ref.delete();
+    return true;
   }
 }
