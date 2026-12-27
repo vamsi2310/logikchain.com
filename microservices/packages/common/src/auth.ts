@@ -97,7 +97,10 @@ export function authMiddleware(requiredRoles?: UserRole[]) {
       const decoded = await adminApp.auth().verifyIdToken(token);
 
       const role = (decoded.role as UserRole) || 'buyer';
-      const status = (decoded.status as 'active' | 'suspended' | 'pending') || 'active';
+      const status = (decoded.status as 'active' | 'approved' | 'suspended' | 'pending') || 'approved';
+      const supplierId = typeof decoded.supplierId === 'string' && decoded.supplierId.trim()
+        ? decoded.supplierId.trim()
+        : undefined;
 
       if (status === 'suspended') {
         res.status(403).json({
@@ -122,6 +125,7 @@ export function authMiddleware(requiredRoles?: UserRole[]) {
         phoneNumber: decoded.phone_number,
         role,
         status,
+        supplierId,
         claims: decoded,
       };
 

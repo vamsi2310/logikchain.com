@@ -19,6 +19,11 @@ function useAuthGate(allowSuspendedProfile: boolean) {
   const loc = useLocation();
   if (boot === "loading" || boot === "timeout") return <SplashScreen />;
   if (!user) {
+    try {
+      sessionStorage.setItem("lc.returnTo", `${loc.pathname}${loc.search}`);
+    } catch {
+      // ignore storage errors
+    }
     return <Navigate to="/login" state={{ from: loc.pathname }} replace />;
   }
   if (!profile) {

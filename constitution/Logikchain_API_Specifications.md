@@ -3673,3 +3673,17 @@ Asks Support to erase the caller. Open money blocks it.
 - **Logic:** Refuse with `INVALID_STATE` when the caller has open `CashSettlements`, `creditUsed > 0`, undelivered orders, or a `past_due` subscription — name the blocker in `blockingReason`. Otherwise create `/AccountDeletionRequests/{id}` and notify Support `category: "privacy"`. Support's later act is `suspendUser` plus a documented wipe; this Function does not delete Auth.
 - **Errors:** `INVALID_STATE`, `ALREADY_EXISTS`.
 
+---
+
+### Supplier Portal `/v1` Extensions (`specs/003-supplier-portal`)
+
+All Supplier Portal endpoints enforce `role === "supplier"` (or authorized Support proxy), `status === "approved"`, strict `supplierId` scoping (`403 CROSS_SUPPLIER_FORBIDDEN` on mismatch), `X-Idempotency-Key` on mutations, and append-only `AuditLogEntry` outbox writes:
+
+- `GET /v1/suppliers/{supplierId}/dashboard` — Supplier operational summary & active subscription plan only.
+- `GET /v1/config/plans?targetRole=supplier` & `POST /v1/subscriptions/upgrade-requests` — Browse supplier plans/rates and submit tracked upgrade requests.
+- `POST /v1/suppliers/{supplierId}/inventory/bulk` — Partial-commit CSV/JSON inventory upsert by `skuCode` with row-level `errors[]`.
+- `GET/POST /v1/gigs/schedules` & `POST /v1/gigs/schedules/{scheduleId}/generate` — Template-driven recurring dispatch schedules with idempotent gig pre-staging.
+- `POST /v1/pamphlets` & `POST /v1/pamphlets/{pamphletId}/deduct` — Validates `allocatedQty <= stockQty` at creation (`422 OVER_ALLOCATION`); deducts stock on gig dispatch/order confirmation.
+- `GET/POST/PATCH /v1/suppliers/{supplierId}/partners` — New `vehicle`/`merchant` accounts start in `pending` until Support approves; role escalation rejected (`403`).
+- `GET /v1/credit-increase-requests`, `POST /v1/credit-increase-requests/{id}/review`, `GET/POST /v1/beneficiaries`, `POST /v1/payout-requests`, `GET /v1/finance/ledger` — Supplier credit review, beneficiary cooling/verification gates, payout requests (no self-approval), and read-only ledger exports.
+

@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   # ─── OPTIONAL CACHE INFRASTRUCTURE ───────────────────────────────────────
   redis:
@@ -13,7 +11,7 @@ services:
   gateway:
     build:
       context: .
-      dockerfile: ../devops/docker/Dockerfile.gateway
+      dockerfile: services/gateway/Dockerfile
     container_name: logikchain-gateway
     restart: unless-stopped
     ports:
@@ -22,6 +20,10 @@ services:
       PORT: 8080
       NODE_ENV: development
       ENFORCE_APP_CHECK: "false"
+      GCLOUD_PROJECT: logikchain-com
+      GOOGLE_CLOUD_PROJECT: logikchain-com
+      FIREBASE_PROJECT_ID: logikchain-com
+      FIREBASE_DATABASE_ID: "(default)"
       IDENTITY_SERVICE_URL: http://identity-service:4001
       ORDERS_SERVICE_URL: http://orders-service:4002
       GIGS_SERVICE_URL: http://gigs-service:4003
@@ -45,18 +47,25 @@ services:
   firebase-bridge:
     build:
       context: .
-      dockerfile: ../devops/docker/Dockerfile.firebase-bridge
+      dockerfile: services/firebase-bridge/Dockerfile
     container_name: logikchain-firebase-bridge
     restart: unless-stopped
-    ports:
-      - "4050:4050"
     environment:
       PORT: 4050
       NODE_ENV: development
-      GCLOUD_PROJECT: logikchain-dev
-      FIREBASE_STORAGE_BUCKET: logikchain-dev.appspot.com
-      ENABLE_INBOUND_LISTENERS: "false"
+      GCLOUD_PROJECT: logikchain-com
+      GOOGLE_CLOUD_PROJECT: logikchain-com
+      FIREBASE_PROJECT_ID: logikchain-com
+      FIREBASE_DATABASE_ID: "(default)"
+      FIREBASE_STORAGE_BUCKET: logikchain-com.firebasestorage.app
+      LOCAL_NO_FIREBASE: "false"
+      DISABLE_FIREBASE: "false"
+      ENABLE_INBOUND_LISTENERS: "true"
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/adc.json
       ORDERS_SERVICE_URL: http://orders-service:4002
+      GIGS_SERVICE_URL: http://gigs-service:4003
+    volumes:
+      - ${APPDATA}/gcloud/application_default_credentials.json:/run/secrets/adc.json:ro
 
   # ─── RUST MICROSERVICES (AXUM + EMBEDDED SQLITE WAL) ──────────────────────
   identity-service:
@@ -65,10 +74,9 @@ services:
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: identity-service
+        BUILD_TARGET: identity-service
     container_name: logikchain-identity-service
     restart: unless-stopped
-    ports:
-      - "4001:4001"
     environment:
       PORT: 4001
       DATABASE_PATH: /data/identity.db
@@ -87,8 +95,6 @@ services:
         SERVICE_NAME: orders-service
     container_name: logikchain-orders-service
     restart: unless-stopped
-    ports:
-      - "4002:4002"
     environment:
       PORT: 4002
       DATABASE_PATH: /data/orders.db
@@ -107,8 +113,6 @@ services:
         SERVICE_NAME: gigs-service
     container_name: logikchain-gigs-service
     restart: unless-stopped
-    ports:
-      - "4003:4003"
     environment:
       PORT: 4003
       DATABASE_PATH: /data/gigs.db
@@ -127,8 +131,6 @@ services:
         SERVICE_NAME: pamphlet-service
     container_name: logikchain-pamphlet-service
     restart: unless-stopped
-    ports:
-      - "4004:4004"
     environment:
       PORT: 4004
       DATABASE_PATH: /data/pamphlet.db
@@ -147,8 +149,6 @@ services:
         SERVICE_NAME: payments-service
     container_name: logikchain-payments-service
     restart: unless-stopped
-    ports:
-      - "4005:4005"
     environment:
       PORT: 4005
       DATABASE_PATH: /data/payments.db
@@ -167,8 +167,6 @@ services:
         SERVICE_NAME: payouts-service
     container_name: logikchain-payouts-service
     restart: unless-stopped
-    ports:
-      - "4006:4006"
     environment:
       PORT: 4006
       DATABASE_PATH: /data/payouts.db
@@ -187,8 +185,6 @@ services:
         SERVICE_NAME: cash-service
     container_name: logikchain-cash-service
     restart: unless-stopped
-    ports:
-      - "4007:4007"
     environment:
       PORT: 4007
       DATABASE_PATH: /data/cash.db
@@ -205,10 +201,9 @@ services:
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: credit-service
+        BUILD_TARGET: credit-service
     container_name: logikchain-credit-service
     restart: unless-stopped
-    ports:
-      - "4008:4008"
     environment:
       PORT: 4008
       DATABASE_PATH: /data/credit.db
@@ -225,10 +220,9 @@ services:
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: finance-service
+        BUILD_TARGET: finance-service
     container_name: logikchain-finance-service
     restart: unless-stopped
-    ports:
-      - "4009:4009"
     environment:
       PORT: 4009
       DATABASE_PATH: /data/finance.db
@@ -245,10 +239,9 @@ services:
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: config-service
+        BUILD_TARGET: config-service
     container_name: logikchain-config-service
     restart: unless-stopped
-    ports:
-      - "4010:4010"
     environment:
       PORT: 4010
       DATABASE_PATH: /data/config.db
@@ -265,10 +258,9 @@ services:
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: governance-service
+        BUILD_TARGET: governance-service
     container_name: logikchain-governance-service
     restart: unless-stopped
-    ports:
-      - "4011:4011"
     environment:
       PORT: 4011
       DATABASE_PATH: /data/governance.db
@@ -287,8 +279,6 @@ services:
         SERVICE_NAME: social-connect-service
     container_name: logikchain-social-connect-service
     restart: unless-stopped
-    ports:
-      - "4012:4012"
     environment:
       PORT: 4012
       DATABASE_PATH: /data/socialConnect.db

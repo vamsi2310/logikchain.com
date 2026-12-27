@@ -1,40 +1,6 @@
 "use strict";
-var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    var desc = Object.getOwnPropertyDescriptor(m, k);
-    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
-      desc = { enumerable: true, get: function() { return m[k]; } };
-    }
-    Object.defineProperty(o, k2, desc);
-}) : (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    o[k2] = m[k];
-}));
-var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
-    Object.defineProperty(o, "default", { enumerable: true, value: v });
-}) : function(o, v) {
-    o["default"] = v;
-});
-var __importStar = (this && this.__importStar) || (function () {
-    var ownKeys = function(o) {
-        ownKeys = Object.getOwnPropertyNames || function (o) {
-            var ar = [];
-            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
-            return ar;
-        };
-        return ownKeys(o);
-    };
-    return function (mod) {
-        if (mod && mod.__esModule) return mod;
-        var result = {};
-        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
-        __setModuleDefault(result, mod);
-        return result;
-    };
-})();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.FirebaseBridge = void 0;
-const admin = __importStar(require("firebase-admin"));
 const common_1 = require("@logikchain/common");
 class FirebaseBridge {
     firestore;
@@ -71,14 +37,15 @@ class FirebaseBridge {
         for (const event of events) {
             try {
                 const collection = event.firestoreCollection || 'SyncJournal';
-                const docRef = this.firestore.collection(collection).doc(event.aggregateId);
+                const docId = (event.aggregateId && String(event.aggregateId).trim()) || event.id;
+                const docRef = this.firestore.collection(collection).doc(docId);
                 if (event.operation === 'DELETE') {
                     batch.delete(docRef);
                 }
                 else {
                     const docData = {
                         ...event.payload,
-                        _syncedAt: admin.firestore.FieldValue.serverTimestamp(),
+                        _syncedAt: new Date().toISOString(),
                         _lastEventId: event.id,
                         _sourceService: event.service,
                     };
@@ -96,6 +63,8 @@ class FirebaseBridge {
                 await batch.commit();
                 this.stats.totalOutboxSucceeded += syncedIds.length;
                 this.stats.lastSyncAt = new Date().toISOString();
+                await this.dispatchWebPushNotifications(events);
+                await this.fanOutGigScheduleNotifications(events);
             }
             catch (commitErr) {
                 common_1.logger.error({ commitErr }, 'Failed committing Firestore batch write');
@@ -106,6 +75,109 @@ class FirebaseBridge {
         this.stats.totalOutboxProcessed += events.length;
         this.stats.totalOutboxFailed += failedIds.length;
         return { syncedIds, failedIds };
+    }
+    async dispatchWebPushNotifications(events) {
+        const notifEvents = events.filter((e) => e.operation !== 'DELETE' &&
+            (e.firestoreCollection === 'Notifications' || e.firestoreCollection === 'DriverNotifications') &&
+            e.payload?.recipientUid);
+        if (notifEvents.length === 0)
+            return;
+        const messaging = (0, common_1.getFirebaseAdmin)().messaging();
+        for (const ev of notifEvents) {
+            try {
+                const uid = String(ev.payload.recipientUid);
+                const userSnap = await this.firestore.collection('UserProfiles').doc(uid).get();
+                const tokens = Array.isArray(userSnap.data()?.deviceTokens)
+                    ? userSnap.data().deviceTokens.filter((t) => typeof t === 'string' && t.length > 0)
+                    : [];
+                if (tokens.length === 0)
+                    continue;
+                await messaging.sendEachForMulticast({
+                    tokens,
+                    notification: {
+                        title: String(ev.payload.title || 'Logikchain Update'),
+                        body: String(ev.payload.body || ''),
+                    },
+                    data: {
+                        category: String(ev.payload.category || ''),
+                        gigId: String(ev.payload.gigId || ''),
+                        submissionId: String(ev.payload.submissionId || ''),
+                    },
+                });
+            }
+            catch (pushErr) {
+                common_1.logger.warn({ pushErr, eventId: ev.id }, 'Web Push multicast dispatch failed (non-fatal)');
+            }
+        }
+    }
+    async fanOutGigScheduleNotifications(events) {
+        const schedEvents = events.filter((e) => e.operation !== 'DELETE' &&
+            (e.firestoreCollection === 'GigScheduleEvents' || e.aggregateType === 'GigScheduled') &&
+            Array.isArray(e.payload?.villageIds) &&
+            e.payload.villageIds.length > 0);
+        if (schedEvents.length === 0)
+            return;
+        const messaging = (0, common_1.getFirebaseAdmin)().messaging();
+        for (const ev of schedEvents) {
+            try {
+                const villageIds = ev.payload.villageIds.filter((v) => typeof v === 'string' && v.length > 0);
+                if (villageIds.length === 0)
+                    continue;
+                const gigId = String(ev.payload.gigId || ev.aggregateId || '');
+                const startAt = String(ev.payload.scheduledStartAt || '');
+                const cutoffAt = String(ev.payload.wholesaleOrderCutoffAt || '');
+                // Firestore 'in' queries support up to 30 values; chunk if needed.
+                for (let i = 0; i < villageIds.length; i += 30) {
+                    const chunk = villageIds.slice(i, i + 30);
+                    const snap = await this.firestore
+                        .collection('UserProfiles')
+                        .where('status', '==', 'approved')
+                        .where('role', 'in', ['buyer', 'merchant'])
+                        .where('villageId', 'in', chunk)
+                        .get();
+                    const notifBatch = this.firestore.batch();
+                    const allTokens = [];
+                    for (const docSnap of snap.docs) {
+                        const data = docSnap.data() || {};
+                        const notifRef = this.firestore.collection('Notifications').doc();
+                        notifBatch.set(notifRef, {
+                            recipientUid: docSnap.id,
+                            role: data.role,
+                            category: 'gig_scheduled',
+                            gigId,
+                            scheduledStartAt: startAt,
+                            wholesaleOrderCutoffAt: cutoffAt,
+                            title: 'Upcoming Delivery Gig Scheduled',
+                            body: `Gig ${gigId} is scheduled for ${startAt}. Wholesale cutoff: ${cutoffAt}.`,
+                            read: false,
+                            createdAt: new Date().toISOString(),
+                        });
+                        if (Array.isArray(data.deviceTokens)) {
+                            for (const t of data.deviceTokens) {
+                                if (typeof t === 'string' && t.length > 0)
+                                    allTokens.push(t);
+                            }
+                        }
+                    }
+                    if (!snap.empty) {
+                        await notifBatch.commit();
+                    }
+                    if (allTokens.length > 0) {
+                        await messaging.sendEachForMulticast({
+                            tokens: allTokens,
+                            notification: {
+                                title: 'Upcoming Delivery Gig Scheduled',
+                                body: `Gig ${gigId} is scheduled for ${startAt}.`,
+                            },
+                            data: { category: 'gig_scheduled', gigId },
+                        });
+                    }
+                }
+            }
+            catch (err) {
+                common_1.logger.warn({ err, eventId: ev.id }, 'GigScheduled village notification fan-out failed (non-fatal)');
+            }
+        }
     }
     /**
      * Generates a signed upload URL
@@ -350,6 +422,54 @@ class FirebaseBridge {
         if (typeof updates.status === 'string' && updates.status.trim()) {
             allowed.status = updates.status.trim();
         }
+        if (typeof updates.role === 'string' && updates.role.trim()) {
+            const nextRole = updates.role.trim().toLowerCase();
+            if (['buyer', 'merchant', 'vehicle', 'supplier'].includes(nextRole)) {
+                allowed.role = nextRole;
+            }
+        }
+        if (typeof updates.companyName === 'string' && updates.companyName.trim()) {
+            allowed.companyName = updates.companyName.trim();
+        }
+        if (typeof updates.gstNumber === 'string') {
+            allowed.gstNumber = updates.gstNumber.trim();
+            allowed.gstin = updates.gstNumber.trim();
+        }
+        else if (typeof updates.gstin === 'string') {
+            allowed.gstNumber = updates.gstin.trim();
+            allowed.gstin = updates.gstin.trim();
+        }
+        if (typeof updates.email === 'string') {
+            allowed.email = updates.email.trim();
+        }
+        if (typeof updates.vehicleCount === 'number' && Number.isFinite(updates.vehicleCount) && updates.vehicleCount >= 0) {
+            allowed.vehicleCount = Math.floor(updates.vehicleCount);
+        }
+        if (typeof updates.regionServed === 'string') {
+            allowed.regionServed = updates.regionServed.trim();
+        }
+        if (Array.isArray(updates.productCategories)) {
+            allowed.productCategories = updates.productCategories.filter((c) => typeof c === 'string' && c.trim());
+        }
+        if (typeof updates.selectedPlanId === 'string') {
+            allowed.selectedPlanId = updates.selectedPlanId.trim();
+        }
+        if (typeof updates.kycStatus === 'string' && updates.kycStatus.trim()) {
+            allowed.kycStatus = updates.kycStatus.trim();
+            allowed.kyc_status = updates.kycStatus.trim();
+        }
+        if (typeof updates.suspensionReason === 'string')
+            allowed.suspensionReason = updates.suspensionReason;
+        if (typeof updates.approvedBy === 'string')
+            allowed.approvedBy = updates.approvedBy;
+        if (typeof updates.approvedAt === 'string')
+            allowed.approvedAt = updates.approvedAt;
+        if (typeof updates.rejectionReason === 'string')
+            allowed.rejectionReason = updates.rejectionReason;
+        if (typeof updates.rejectedBy === 'string')
+            allowed.rejectedBy = updates.rejectedBy;
+        if (typeof updates.rejectedAt === 'string')
+            allowed.rejectedAt = updates.rejectedAt;
         if (typeof updates.supplierId === 'string') {
             allowed.supplier_id = updates.supplierId.trim();
             allowed.supplierId = updates.supplierId.trim();
@@ -409,6 +529,24 @@ class FirebaseBridge {
             allowed.phone_masked = `••••••${tail}`;
         }
         await this.firestore.collection('UserProfiles').doc(uid).set(allowed, { merge: true });
+        if (typeof allowed.role === 'string' || typeof allowed.status === 'string') {
+            try {
+                const authUser = await this.auth.getUser(uid);
+                const existingClaims = authUser.customClaims || {};
+                const nextRole = typeof allowed.role === 'string' ? allowed.role : (existingClaims.role || existing.role || 'buyer');
+                const nextStatus = typeof allowed.status === 'string' ? allowed.status : (existingClaims.status || existing.status || 'active');
+                if (existingClaims.role !== nextRole || existingClaims.status !== nextStatus) {
+                    await this.auth.setCustomUserClaims(uid, {
+                        ...existingClaims,
+                        role: nextRole,
+                        status: nextStatus,
+                    });
+                }
+            }
+            catch (claimErr) {
+                common_1.logger.warn({ claimErr, uid }, 'Could not sync custom claims after updateIdentityUser');
+            }
+        }
         return {
             ...existing,
             ...allowed,

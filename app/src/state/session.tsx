@@ -77,13 +77,28 @@ const Ctx = createContext<Session | null>(null);
 function mapBackendUser(u: Record<string, unknown>, fallbackRole: UserRole = "buyer"): UserProfile {
   const uid = String(u.user_id || u.id || u.uid || "");
   const role = (u.role || fallbackRole) as UserRole;
+  const firstName = (u.first_name || u.firstName) as string | undefined;
+  const lastName = (u.last_name || u.lastName) as string | undefined;
+  const fullName = [firstName, lastName].filter(Boolean).join(" ").trim();
   return {
     id: uid,
-    name: String(u.display_name || u.name || "Logikchain User"),
+    name: String(u.display_name || u.name || fullName || "Logikchain User"),
+    firstName: firstName || undefined,
+    lastName: lastName || undefined,
+    photoUrl: (u.photo_url || u.photoUrl) as string | undefined,
     phone: String(u.phone_number || u.phone || ""),
     email: u.email as string | undefined,
     role,
-    status: u.status === "suspended" ? "suspended" : u.status === "unauthorized" ? "unauthorized" : "approved",
+    status:
+      u.status === "suspended"
+        ? "suspended"
+        : u.status === "unauthorized"
+          ? "unauthorized"
+          : u.status === "pending"
+            ? "pending"
+            : u.status === "rejected"
+              ? "rejected"
+              : "approved",
     villageId: String(u.village_id || u.villageId || ""),
     address: String(u.address || u.shop_details || (u.village_id ? `Village ${u.village_id}` : "")),
     selectedMerchantId: (u.selected_merchant_id || u.selectedMerchantId) as string | undefined,
@@ -117,6 +132,20 @@ async function resolveProfileFromFirebase(u: User): Promise<UserProfile | null> 
       const mapped = mapBackendUser(data.user, data.claims?.role || claimRole);
       if (mapped.role === "buyer" && claimRole !== "buyer") {
         mapped.role = claimRole;
+      }
+      const fsDoc = await getDocument<Record<string, unknown>>(Col.UserProfiles, u.uid).catch(() => ({ data: null }));
+      if (fsDoc.data) {
+        const fsFirst = (fsDoc.data.firstName || fsDoc.data.first_name) as string | undefined;
+        const fsLast = (fsDoc.data.lastName || fsDoc.data.last_name) as string | undefined;
+        const fsPhoto = (fsDoc.data.photoUrl || fsDoc.data.photo_url) as string | undefined;
+        const fsName = (fsDoc.data.display_name || fsDoc.data.name) as string | undefined;
+        if (fsFirst !== undefined) mapped.firstName = fsFirst || undefined;
+        if (fsLast !== undefined) mapped.lastName = fsLast || undefined;
+        if (fsPhoto !== undefined) mapped.photoUrl = fsPhoto || undefined;
+        if (fsName) mapped.name = fsName;
+      }
+      if (!mapped.photoUrl && u.photoURL) {
+        mapped.photoUrl = u.photoURL;
       }
       writeCachedProfile(u.uid, mapped);
       return mapped;

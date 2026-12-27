@@ -1,4 +1,5 @@
 import { api } from "./client";
+import { supportApi } from "./support";
 
 export interface MicroserviceHealth {
   id: string;
@@ -55,6 +56,16 @@ export interface ApiGig {
   id: string;
   title: string;
   vehicle_number?: string;
+  vehicleNumber?: string;
+  driverAcknowledgedAt?: string | null;
+  scheduledStartAt?: string | null;
+  wholesaleOrderCutoffAt?: string | null;
+  scheduledAt?: string | null;
+  supportHoldLocked?: boolean;
+  currentVillageIndex?: number;
+  currentVillageStatus?: string;
+  arrivingTimes?: Record<string, string>;
+  suspensionReason?: string | null;
   pickup_location: string;
   dropoff_location: string;
   status: string;
@@ -64,6 +75,7 @@ export interface ApiGig {
   driver_id?: string;
   driver_name?: string;
   driver_phone?: string;
+  pamphletId?: string;
   pamphlet_id?: string;
   stops: string[];
   village_ids: string[];
@@ -248,6 +260,25 @@ export const RUST_SERVICES_CATALOG: RustCatalogService[] = [
   },
 ];
 
+function normalizeApiOrder(raw: ApiOrder | Record<string, unknown>): ApiOrder {
+  const r = raw as Record<string, unknown>;
+  const addr = (r.delivery_address || r.deliveryAddress || {}) as Record<string, unknown>;
+  return {
+    ...(r as unknown as ApiOrder),
+    order_id: String(r.order_id ?? r.orderId ?? r.id ?? ""),
+    buyer_id: String(r.buyer_id ?? r.buyerId ?? ""),
+    buyer_name: (r.buyer_name ?? r.buyerName ?? addr.recipientName) as string | undefined,
+    merchant_id: String(r.merchant_id ?? r.merchantId ?? ""),
+    merchant_name: (r.merchant_name ?? r.merchantName ?? addr.merchantName) as string | undefined,
+    village_id: (r.village_id ?? r.villageId ?? addr.villageId) as string | undefined,
+    gig_id: String(r.gig_id ?? r.gigId ?? ""),
+    status: String(r.status ?? "placed"),
+    payment_type: String(r.payment_type ?? r.paymentType ?? "online"),
+    total_amount: Number(r.total_amount ?? r.totalAmount ?? 0),
+    items: Array.isArray(r.items) ? (r.items as ApiOrderItem[]) : [],
+  };
+}
+
 export const rustApi = {
   // Cluster & Sync
   healthServices: () => api.get<ServicesHealthResponse>("/health/services"),
@@ -255,20 +286,32 @@ export const rustApi = {
 
   // Identity (EPIC-01)
   bootstrapAuth: (body: Record<string, unknown>) => api.post("/v1/auth/bootstrap", body),
-  listUsers: (query?: Record<string, string>) => api.get<{ users: Record<string, unknown>[] }>("/v1/users", query),
+  listUsers: (query?: Record<string, string>) => supportApi.get<{ users: Record<string, unknown>[] }>("/v1/users", query),
   createUser: (body: Record<string, unknown>) =>
-    api.post<{ success: boolean; userId: string; user: Record<string, unknown>; status: string }>("/v1/users", body),
-  getUser: (uid: string) => api.get<{ user: Record<string, unknown> }>(`/v1/users/${encodeURIComponent(uid)}`),
+    supportApi.post<{ success: boolean; userId: string; user: Record<string, unknown>; status: string }>("/v1/users", body),
+  getUser: (uid: string) => supportApi.get<{ user: Record<string, unknown> }>(`/v1/users/${encodeURIComponent(uid)}`),
   updateUser: (uid: string, body: Record<string, unknown>) =>
-    api.patch<{ success: boolean; user: Record<string, unknown> }>(`/v1/users/${encodeURIComponent(uid)}`, body),
+    supportApi.patch<{ success: boolean; user: Record<string, unknown> }>(`/v1/users/${encodeURIComponent(uid)}`, body),
   convertRole: (buyerId: string, body: Record<string, unknown>) =>
     api.post<{ success: boolean; user: Record<string, unknown>; updatedRole: string }>(`/v1/buyers/${encodeURIComponent(buyerId)}/role`, body),
   listRoleRequests: () => api.get<{ requests: Record<string, unknown>[] }>("/v1/users/role-requests"),
   submitRoleRequest: (body: Record<string, unknown>) => api.post<{ success: boolean; request: Record<string, unknown> }>("/v1/users/role-requests", body),
   reviewRoleRequest: (id: string, body: Record<string, unknown>) =>
     api.patch<{ success: boolean; request: Record<string, unknown> }>(`/v1/users/role-requests/${encodeURIComponent(id)}`, body),
-  suspendUser: (uid: string, body: Record<string, unknown>) => api.post(`/v1/users/${encodeURIComponent(uid)}/suspension`, body),
-  restoreUser: (uid: string) => api.delete(`/v1/users/${encodeURIComponent(uid)}/suspension`),
+  suspendUser: (uid: string, body: Record<string, unknown>) =>
+    supportApi.post(`/v1/users/${encodeURIComponent(uid)}/suspend`, body),
+  restoreUser: (uid: string, body?: Record<string, unknown>) =>
+    supportApi.post(`/v1/users/${encodeURIComponent(uid)}/restore`, body),
+  approveUser: (uid: string, body?: Record<string, unknown>) =>
+    supportApi.post<{ success?: boolean; user?: Record<string, unknown> }>(
+      `/v1/users/${encodeURIComponent(uid)}/approve`,
+      body,
+    ),
+  rejectUser: (uid: string, body: { reason: string } & Record<string, unknown>) =>
+    supportApi.post<{ success?: boolean; user?: Record<string, unknown> }>(
+      `/v1/users/${encodeURIComponent(uid)}/reject`,
+      body,
+    ),
   listSuppliers: () => api.get<{ suppliers: Record<string, unknown>[] }>("/v1/suppliers"),
   createSupplier: (body: Record<string, unknown>) =>
     api.post<{ success: boolean; supplierId: string; supplier: Record<string, unknown>; user?: Record<string, unknown> }>(
@@ -301,20 +344,41 @@ export const rustApi = {
 
   // Gigs & Routes (EPIC-03)
   listRoutes: () => api.get<{ routes: Record<string, unknown>[] }>("/v1/routes"),
+  createRoute: (body: Record<string, unknown>) => api.post<{ success: boolean; route: Record<string, unknown> }>("/v1/routes", body),
   upsertRoute: (routeId: string, body: Record<string, unknown>) => api.put(`/v1/routes/${encodeURIComponent(routeId)}`, body),
+  patchRoute: (routeId: string, body: Record<string, unknown>) => api.patch(`/v1/routes/${encodeURIComponent(routeId)}`, body),
+  listDispatchSchedules: (supplierId: string) =>
+    api.get<{ success: boolean; schedules: Array<Record<string, unknown>> }>("/v1/gigs/schedules", { supplierId }),
+  createDispatchSchedule: (body: Record<string, unknown>) =>
+    api.post<{ success: boolean; schedule: Record<string, unknown> }>("/v1/gigs/schedules", body),
+  generateScheduleGigs: (scheduleId: string, body?: { targetDate?: string }) =>
+    api.post<{ success: boolean; gig: ApiGig }>(`/v1/gigs/schedules/${encodeURIComponent(scheduleId)}/generate`, body || {}),
   listGigs: (query?: Record<string, string>) => api.get<{ gigs: ApiGig[] }>("/v1/gigs", query),
   createGig: (body: Record<string, unknown>) => api.post<{ success: boolean; gigId: string; gig: ApiGig }>("/v1/gigs", body),
   updateGig: (gigId: string, body: Record<string, unknown>) =>
     api.patch<{ success: boolean; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}`, body),
+  deleteGig: (gigId: string) =>
+    api.delete<{ success: boolean; gigId: string }>(`/v1/gigs/${encodeURIComponent(gigId)}`),
+  scheduleGig: (gigId: string, body: { scheduledStartAt: string; wholesaleOrderCutoffAt: string; villageIds?: string[] }) =>
+    api.post<{ success: boolean; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}/schedule`, body),
   acknowledgeGig: (gigId: string, body?: Record<string, unknown>) =>
     api.post<{ success: boolean; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}:acknowledge`, body || {}),
   startGig: (gigId: string, body: Record<string, unknown>) =>
     api.post<{ success: boolean; departureCleared: boolean; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}:start`, body),
   advanceGigStop: (gigId: string, body: Record<string, unknown>) =>
     api.patch<{ success: boolean; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}/stop-progress`, body),
-  completeGig: (gigId: string) => api.post<{ success: boolean; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}:complete`, {}),
+  completeGig: (gigId: string, body?: Record<string, unknown>) =>
+    api.post<{ success: boolean; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}:complete`, body || {}),
   suspendGig: (gigId: string, body: Record<string, unknown>) =>
     api.post<{ success: boolean; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}:suspend`, body),
+  resumeGig: (gigId: string, body?: Record<string, unknown>) =>
+    api.post<{ success: boolean; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}:resume`, body || {}),
+  assignGig: (gigId: string, body: Record<string, unknown>) =>
+    api.patch<{ success: boolean; driverChanged?: boolean; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}/assignment`, body),
+  reportGigProblem: (gigId: string, body: Record<string, unknown>) =>
+    api.post<{ success: boolean; notified?: string[]; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}/report-problem`, body),
+  geofenceGigEvent: (gigId: string, body: Record<string, unknown>) =>
+    api.post<{ success: boolean; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}/geofence-event`, body),
   reassignGigDriver: (gigId: string, body: Record<string, unknown>) =>
     api.patch<{ success: boolean; gig: ApiGig }>(`/v1/gigs/${encodeURIComponent(gigId)}/driver`, body),
 
@@ -332,23 +396,56 @@ export const rustApi = {
     api.patch<{ success: boolean; product: ApiSku }>(`/v1/products/${encodeURIComponent(skuId)}`, body),
   adjustProductStock: (skuId: string, body: Record<string, unknown>) =>
     api.post<{ success: boolean; product: ApiSku }>(`/v1/products/${encodeURIComponent(skuId)}/stock`, body),
+  bulkUpsertSupplierInventory: (supplierId: string, items: Array<Record<string, unknown>>) =>
+    api.post<{
+      success: boolean;
+      batchId: string;
+      totalRows: number;
+      validRows: number;
+      failedRows: number;
+      errors: Array<{ rowNumber: number; skuCode: string; field: string; message: string }>;
+    }>(`/v1/suppliers/${encodeURIComponent(supplierId)}/inventory/bulk`, { items }),
 
   // Orders & Merchant Bulk Orders (EPIC-02)
   checkVillageServiceability: (villageId: string) =>
     api.get<{ serviceable: boolean; merchantCount: number; merchants: Record<string, unknown>[]; message: string }>(
       `/v1/orders/serviceability/${encodeURIComponent(villageId)}`,
     ),
-  listOrders: (query?: Record<string, string>) => api.get<{ orders: ApiOrder[] }>("/v1/orders", query),
+  getGigStockSummary: (gigId: string) =>
+    api.get<{ success: boolean; gigId: string; orderedBySku: Record<string, number>; totalOrderedQty: number }>(
+      `/v1/orders/gigs/${encodeURIComponent(gigId)}/stock-summary`,
+    ),
+  listOrders: async (query?: Record<string, string>): Promise<{ orders: ApiOrder[] }> => {
+    const res = await api.get<{ orders?: ApiOrder[] } | ApiOrder[]>("/v1/orders", query);
+    const rows = Array.isArray(res) ? res : res?.orders || [];
+    return { orders: rows.map(normalizeApiOrder) };
+  },
   createOrder: (body: Record<string, unknown>, idempotencyKey?: string) =>
     api.post<{ success: boolean; orderId: string; handoverOtp: string; order: ApiOrder; paymentIntent?: Record<string, unknown> }>(
       "/v1/orders",
       body,
       { idempotencyKey },
     ),
-  getOrder: (id: string) =>
-    api.get<{ order: ApiOrder; handovers: Record<string, unknown>[]; returns: Record<string, unknown>[]; rtos: Record<string, unknown>[] }>(
-      `/v1/orders/${encodeURIComponent(id)}`,
-    ),
+  getOrder: async (
+    id: string,
+  ): Promise<{
+    order: ApiOrder;
+    handovers: Record<string, unknown>[];
+    returns: Record<string, unknown>[];
+    rtos: Record<string, unknown>[];
+  }> => {
+    const res = await api.get<Record<string, unknown>>(`/v1/orders/${encodeURIComponent(id)}`);
+    const rawOrder =
+      res && typeof res.order === "object" && res.order !== null
+        ? (res.order as Record<string, unknown>)
+        : res;
+    return {
+      order: normalizeApiOrder(rawOrder),
+      handovers: Array.isArray(res.handovers) ? (res.handovers as Record<string, unknown>[]) : [],
+      returns: Array.isArray(res.returns) ? (res.returns as Record<string, unknown>[]) : [],
+      rtos: Array.isArray(res.rtos) ? (res.rtos as Record<string, unknown>[]) : [],
+    };
+  },
   payOrderOnline: (id: string) => api.post<{ success: boolean; order: ApiOrder }>(`/v1/orders/${encodeURIComponent(id)}/pay-online`, {}),
   deliverOrderOtp: (id: string, body: Record<string, unknown>) =>
     api.post<{ success: boolean; handoverVerified: boolean; order: ApiOrder }>(`/v1/orders/${encodeURIComponent(id)}:deliver`, body),
@@ -475,6 +572,8 @@ export const rustApi = {
   reopenAccountingPeriod: (periodId: string, reason: string) =>
     api.post(`/v1/accounting-periods/${encodeURIComponent(periodId)}:reopen`, { reason }),
   getFinancialReport: () => api.get<{ summary: Record<string, number> }>("/v1/reports/financial"),
+  getSupplierLedger: (supplierId: string) =>
+    api.get<{ success: boolean; entries: Array<Record<string, unknown>> }>("/v1/finance/ledger", { supplierId }),
 
   // Config & Subscriptions (EPIC-10)
   getHierarchy: () => api.get<{ countries: Record<string, unknown>[]; states: Record<string, unknown>[]; districts: Record<string, unknown>[]; villages: Record<string, unknown>[] }>("/v1/config/hierarchy"),
@@ -493,6 +592,40 @@ export const rustApi = {
     api.post(`/v1/config/village-requests/${encodeURIComponent(id)}:reject`, body),
   getEntitlements: () => api.get<{ subscription: Record<string, unknown>; plan: Record<string, unknown> }>("/v1/entitlements"),
   subscribeSelf: (body: Record<string, unknown>) => api.post("/v1/subscriptions:self", body),
+  getSupplierDashboard: (supplierId: string) =>
+    api.get<{
+      success: boolean;
+      supplierId: string;
+      summary: Record<string, number>;
+      activeSubscription: Record<string, unknown>;
+    }>(`/v1/suppliers/${encodeURIComponent(supplierId)}/dashboard`),
+  listSupplierPlans: () =>
+    api.get<{ success: boolean; plans: Array<Record<string, unknown>> }>("/v1/config/plans", {
+      targetRole: "supplier",
+    }),
+  listProductCategories: (activeOnly = true) =>
+    api.get<{ success: boolean; categories: Array<{ categoryId: string; name: string; defaultGstRate: number; active: boolean }> }>(
+      "/v1/config/categories",
+      { activeOnly },
+    ),
+  listProductUnits: (activeOnly = true, unitType?: "weight" | "volume" | "length") =>
+    api.get<{
+      success: boolean;
+      units: Array<{
+        unitId: string;
+        label: string;
+        symbol: string;
+        unitType: "weight" | "volume" | "length";
+        conversionToBase: number;
+        weightKg: number;
+        active: boolean;
+      }>;
+    }>("/v1/config/units", unitType ? { activeOnly, unitType } : { activeOnly }),
+  requestSubscriptionUpgrade: (body: { currentPlanId?: string; targetPlanId: string; reason?: string }) =>
+    api.post<{ success: boolean; upgradeRequest: Record<string, unknown> }>(
+      "/v1/subscriptions/upgrade-requests",
+      body,
+    ),
   upsertTaxProfile: (id: string, body: Record<string, unknown>) => api.put(`/v1/config/tax-profiles/${encodeURIComponent(id)}`, body),
 
   // Governance & Compliance (EPIC-11)
@@ -520,4 +653,207 @@ export const rustApi = {
     api.get<{ notifications: Record<string, unknown>[]; unreadCount: number }>("/v1/notifications", userId ? { userId } : undefined),
   markNotificationRead: (id: string) => api.patch(`/v1/notifications/${encodeURIComponent(id)}/read`, {}),
   markAllNotificationsRead: () => api.post("/v1/notifications/read-all", {}),
+
+  // Driver Portal (004-driver-portal)
+  registerDeviceToken: (body: { token: string; platform: "web" }) => api.post("/v1/devices/token", body),
+  postGigAction: (
+    gigId: string,
+    body: {
+      action: "acknowledge" | "start_loading" | "start_journey" | "suspend" | "resume" | "complete";
+      idempotencyKey: string;
+      pendingOrdersCount?: number;
+      reason?: string;
+      suspensionReason?: string;
+    },
+  ) => api.post(`/v1/gigs/${encodeURIComponent(gigId)}`, body),
+  patchStopProgress: (
+    gigId: string,
+    body: {
+      villageId: string;
+      action: "arrive" | "complete" | "skip" | "select_target";
+      activeVillageIndex?: number;
+      driverLocation?: { lat: number; lng: number };
+      idempotencyKey: string;
+    },
+  ) => api.patch(`/v1/gigs/${encodeURIComponent(gigId)}/stop-progress`, body),
+  postGeofenceEvent: (
+    gigId: string,
+    body: {
+      villageId: string;
+      eventType: "enter" | "exit";
+      driverLocation: { lat: number; lng: number };
+      idempotencyKey: string;
+    },
+  ) => api.post(`/v1/gigs/${encodeURIComponent(gigId)}/geofence-event`, body),
+  postGigLocation: (
+    gigId: string,
+    body: {
+      lat: number;
+      lng: number;
+      accuracyMeters?: number;
+      heading?: number;
+      recordedAt: string;
+    },
+  ) => api.post(`/v1/gigs/${encodeURIComponent(gigId)}/location`, body),
+  listGigOrders: (gigId: string, params?: { villageId?: string; merchantId?: string }) =>
+    api.get<{ orders: Record<string, unknown>[] }>(`/v1/gigs/${encodeURIComponent(gigId)}/orders`, params),
+  createDeliverySubmission: (
+    gigId: string,
+    body: {
+      villageId: string;
+      merchantId: string;
+      orderIds: string[];
+      collectionStatus: "collected_full" | "partial" | "deferred" | "not_applicable";
+      collectedAmount: number;
+      collectionNote?: string | null;
+      idempotencyKey: string;
+    },
+  ) => api.post(`/v1/gigs/${encodeURIComponent(gigId)}/delivery-submissions`, body),
+  submitOrderDisposition: (
+    gigId: string,
+    body: {
+      villageId: string;
+      merchantId: string;
+      orderIds: string[];
+      status: "failed_undelivered";
+      reasonCode: "shop_closed" | "recipient_unavailable" | "order_refused" | "damaged_item" | "address_issue" | "other";
+      reasonText?: string;
+      idempotencyKey: string;
+    },
+  ) => api.post(`/v1/gigs/${encodeURIComponent(gigId)}/orders/disposition`, body),
+  acknowledgeDeliverySubmission: (submissionId: string, body: { idempotencyKey: string }) =>
+    api.post(`/v1/delivery-submissions/${encodeURIComponent(submissionId)}/acknowledge`, body),
+  disputeDeliverySubmission: (submissionId: string, body: { reason: string; idempotencyKey: string }) =>
+    api.post(`/v1/delivery-submissions/${encodeURIComponent(submissionId)}/dispute`, body),
+
+  // Merchant Portal (005-merchant-portal)
+  listMerchantUpcomingGigs: (query?: { villageId?: string }) =>
+    api.get<{ gigs: Record<string, unknown>[] }>("/v1/merchant/gigs/upcoming", query),
+  getMerchantGigPamphlet: (gigId: string) =>
+    api.get<{ pamphlet: Record<string, unknown>; items: Record<string, unknown>[] }>(
+      `/v1/merchant/gigs/${encodeURIComponent(gigId)}/pamphlet`,
+    ),
+  listMerchantWholesaleOrders: () =>
+    api.get<{ orders: Record<string, unknown>[] }>("/v1/merchant/wholesale-orders"),
+  createWholesaleOrder: (body: {
+    idempotencyKey: string;
+    gigId: string;
+    paymentMethod: "credit" | "cod" | "online";
+    items: Array<{ productId: string; quantity: number }>;
+  }) => api.post<{ success: boolean; order: Record<string, unknown> }>("/v1/merchant/wholesale-orders", body),
+  editWholesaleOrder: (
+    merchantOrderId: string,
+    body: { idempotencyKey: string; items: Array<{ productId: string; quantity: number }> },
+  ) =>
+    api.patch<{ success: boolean; order: Record<string, unknown> }>(
+      `/v1/merchant/wholesale-orders/${encodeURIComponent(merchantOrderId)}`,
+      body,
+    ),
+  listMerchantRetailOrders: () =>
+    api.get<{ orders: Record<string, unknown>[] }>("/v1/merchant/retail-orders"),
+  collectRetailOrderCash: (orderId: string, body: { idempotencyKey: string; collectedAmount: number }) =>
+    api.post<{ success: boolean; order: Record<string, unknown> }>(
+      `/v1/merchant/retail-orders/${encodeURIComponent(orderId)}/collect-cash`,
+      body,
+    ),
+  resendRetailOrderOtp: (orderId: string, body: { idempotencyKey: string; channel: "sms" | "whatsapp" }) =>
+    api.post<{ success: boolean }>(`/v1/merchant/retail-orders/${encodeURIComponent(orderId)}/resend-otp`, body),
+  completeRetailOrderPickup: (orderId: string, body: { idempotencyKey: string; otp: string }) =>
+    api.post<{ success: boolean; order: Record<string, unknown> }>(
+      `/v1/merchant/retail-orders/${encodeURIComponent(orderId)}/complete-pickup`,
+      body,
+    ),
+  getMerchantCalendar: () =>
+    api.get<{ calendar: Record<string, unknown> }>("/v1/merchant/calendar"),
+  updateMerchantCalendar: (body: {
+    idempotencyKey: string;
+    weekdayHours: Record<string, { isOpen: boolean; openTime: string; closeTime: string }>;
+    dateOverrides: Record<string, { isOpen: boolean; openTime?: string; closeTime?: string; reason?: string }>;
+  }) => api.put<{ success: boolean; calendar: Record<string, unknown>; warnings?: string[] }>("/v1/merchant/calendar", body),
+
+  // Public Home Page & Supplier Self-Signup (001-website-home-page)
+  getPublicStats: () =>
+    api.get<{
+      suppliersCount: number;
+      districtsServedCount: number;
+      merchantsCount: number;
+      ordersServedCount: number;
+      updatedAt: string;
+    }>("/v1/public/stats"),
+  supplierSignup: (body: {
+    companyName: string;
+    phone: string;
+    gstNumber?: string;
+    email?: string;
+    vehicleCount?: number;
+    regionServed?: string;
+    productCategories?: string[];
+    selectedPlanId?: string;
+    idempotencyKey?: string;
+  }) =>
+    api.post<{ success: boolean; profile: Record<string, unknown> }>("/v1/suppliers/signup", body),
+
+  // Shared Authentication & Profile Lifecycle (007-shared-authentication)
+  otpCheck: (body: { phone: string }) =>
+    api.post<{ allowed: boolean; cooldownRemainingSec?: number; locked?: boolean; reason?: string }>(
+      "/v1/auth/otp/check",
+      body,
+    ),
+  otpFailedAttempt: (body: { phone: string }) =>
+    api.post<{ failedAttempts: number; locked: boolean }>("/v1/auth/otp/attempt", body),
+  completeBuyerOnboarding: (body: { name: string; villageId: string }) =>
+    api.post<{ success: boolean; profile: Record<string, unknown> }>("/v1/auth/onboarding/buyer", body),
+  deleteBuyerAccount: (body?: { reason?: string }) =>
+    api.delete<{ success: boolean; status: string }>("/v1/auth/account", body),
+  supportUnlockOtp: (uid: string, body: { reason: string }) =>
+    api.post<{ success: boolean }>(`/v1/support/users/${encodeURIComponent(uid)}/unlock-otp`, body),
+
+  // Multi-Channel Notifications, Channel Controls & Mass Campaigns (008-notifications)
+  listMyNotifications: () =>
+    api.get<{ notifications: Record<string, unknown>[]; unreadCount: number }>("/v1/notifications"),
+  markNotificationViewed: (notificationId: string) =>
+    api.post<{ success: boolean }>(`/v1/notifications/${encodeURIComponent(notificationId)}/viewed`, {}),
+  markNotificationClicked: (notificationId: string) =>
+    api.post<{ success: boolean }>(`/v1/notifications/${encodeURIComponent(notificationId)}/clicked`, {}),
+  getNotificationPreferences: () =>
+    api.get<{ preferences: Record<string, unknown> }>("/v1/notifications/preferences"),
+  updateNotificationPreferences: (body: {
+    push: boolean;
+    sms: boolean;
+    whatsapp: boolean;
+    locale?: "en" | "te";
+  }) => api.put<{ success: boolean; preferences: Record<string, unknown> }>("/v1/notifications/preferences", body),
+  listSupportNotificationChannels: () =>
+    api.get<{ channels: Record<string, unknown>[] }>("/v1/support/notifications/channels"),
+  toggleSupportNotificationChannel: (
+    channelId: "inApp" | "webPush" | "sms" | "whatsapp",
+    body: { enabled: boolean; reason: string },
+  ) =>
+    api.patch<{ success: boolean; channel: Record<string, unknown>; pausedCampaigns?: number; warning?: string }>(
+      `/v1/support/notifications/channels/${encodeURIComponent(channelId)}`,
+      body,
+    ),
+  previewNotificationCampaign: (body: {
+    filters: Record<string, unknown>;
+    channels: string[];
+  }) =>
+    api.post<{ estimatedCount: number }>("/v1/support/notifications/campaigns/preview", body),
+  createNotificationCampaign: (body: {
+    titleEn: string;
+    bodyEn: string;
+    titleTe?: string;
+    bodyTe?: string;
+    deepLink?: string;
+    channels: string[];
+    filters: Record<string, unknown>;
+    scheduledFor?: string;
+  }) =>
+    api.post<{ success: boolean; campaign: Record<string, unknown> }>("/v1/support/notifications/campaigns", body),
+  listNotificationCampaigns: () =>
+    api.get<{ campaigns: Record<string, unknown>[] }>("/v1/support/notifications/campaigns"),
+  resumeNotificationCampaign: (campaignId: string, body: { channels: string[] }) =>
+    api.post<{ success: boolean; campaign: Record<string, unknown> }>(
+      `/v1/support/notifications/campaigns/${encodeURIComponent(campaignId)}/resume`,
+      body,
+    ),
 };

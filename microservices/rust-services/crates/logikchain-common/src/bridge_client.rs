@@ -127,4 +127,17 @@ impl BridgeClient {
         }
         Ok(data.get("item").cloned())
     }
+
+    pub async fn get_collection(&self, collection: &str, limit: usize) -> Result<Vec<Value>, String> {
+        let path = format!("/v1/bridge/firestore/{}?limit={}", collection, limit);
+        let (status, data) = self.request(reqwest::Method::GET, &path, None).await?;
+        if status >= 400 {
+            return Err(format!("Bridge returned status {}: {}", status, data));
+        }
+        Ok(data
+            .get("items")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default())
+    }
 }

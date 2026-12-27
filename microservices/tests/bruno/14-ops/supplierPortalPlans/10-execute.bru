@@ -1,0 +1,38 @@
+meta {
+  name: listSupplierPlans
+  type: http
+  seq: 10
+  tags: [
+    ops
+    supplier
+    supplier-portal
+  ]
+}
+
+get {
+  url: {{baseUrl}}/v1/config/plans?targetRole=supplier
+  body: none
+  auth: inherit
+}
+
+headers {
+  Content-Type: application/json
+  X-Correlation-Id: {{correlationId}}
+}
+
+assert {
+  res.status: in [200, 401, 403]
+}
+
+tests {
+  test("status is valid HTTP code", function () {
+    expect([200, 401, 403]).to.include(res.getStatus());
+  });
+  test("returns supplier plans array on 200", function () {
+    if (res.getStatus() === 200) {
+      const body = res.getBody();
+      expect(body).to.have.property("plans");
+      expect(body.plans).to.be.an("array");
+    }
+  });
+}

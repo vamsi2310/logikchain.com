@@ -85,6 +85,7 @@ app.use((0, cors_1.default)({
         'Authorization',
         'Content-Type',
         'Idempotency-Key',
+        'X-Idempotency-Key',
         'X-Firebase-AppCheck',
         'X-Firebase-AppId',
         'x-firebase-appid',
@@ -119,9 +120,13 @@ function supplierProxyMiddleware(req, res, next) {
     const supplierContext = req.headers['x-supplier-context'];
     const path = req.originalUrl || req.url;
     if (userRole === 'support') {
-        // Financial Exclusion Guardrail: strictly block payouts and banking mutations (except manual UTR verification audit)
-        const isManualVerify = path.includes(':verify-manual');
-        if (!isManualVerify &&
+        // Financial Exclusion Guardrail: strictly block payouts and banking mutations,
+        // except explicitly authorized Support financial-review endpoints (FR-008).
+        const isAllowedSupportFinancialReview = req.method === 'POST' &&
+            (path.includes(':verify-manual') ||
+                /^\/(?:api\/)?v1\/beneficiaries\/[^/]+\/verify(?:\?|$)/.test(path) ||
+                /^\/(?:api\/)?v1\/payouts\/[^/]+\/review(?:\?|$)/.test(path));
+        if (!isAllowedSupportFinancialReview &&
             (path.includes('/payouts') || path.includes('/payout-requests') || path.includes('/beneficiaries') || path.includes('/banking')) &&
             ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
             return res.status(403).json({
@@ -371,10 +376,20 @@ function proxyFor(targetUrl, _pathPrefix) {
                     proxyReq.setHeader('x-correlation-id', req.clientContext.correlationId);
                     if (req.clientContext.idempotencyKey) {
                         proxyReq.setHeader('idempotency-key', req.clientContext.idempotencyKey);
+                        proxyReq.setHeader('x-idempotency-key', req.clientContext.idempotencyKey);
+                    }
+                    else if (req.headers['x-idempotency-key']) {
+                        const key = String(req.headers['x-idempotency-key']);
+                        proxyReq.setHeader('idempotency-key', key);
+                        proxyReq.setHeader('x-idempotency-key', key);
+                    }
+                    if (req.headers['x-firebase-appcheck']) {
+                        proxyReq.setHeader('x-firebase-appcheck', String(req.headers['x-firebase-appcheck']));
                     }
                     if (req.user) {
                         proxyReq.setHeader('x-user-uid', req.user.uid);
                         proxyReq.setHeader('x-user-role', req.user.role);
+                        proxyReq.setHeader('x-user-status', req.user.status || 'approved');
                     }
                 }
                 if (req.headers['x-supplier-context']) {

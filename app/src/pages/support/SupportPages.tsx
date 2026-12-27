@@ -1,6 +1,20 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { ShieldCheck, CurrencyInr, GlobeHemisphereEast, Scales, CheckCircle, WarningCircle, MagnifyingGlass } from "@phosphor-icons/react";
+import { doc, setDoc, writeBatch } from "firebase/firestore";
+import {
+  ShieldCheck,
+  CurrencyInr,
+  GlobeHemisphereEast,
+  Scales,
+  CheckCircle,
+  MagnifyingGlass,
+  DownloadSimple,
+  UploadSimple,
+  PencilSimple,
+  X,
+  Tag,
+  Package,
+} from "@phosphor-icons/react";
 import { WorkspaceLayout, type NavItem } from "@/ui/Layout";
 import { Badge, Button, Card, ErrorBanner, Input, Modal, Select, StatTile } from "@/ui/primitives";
 import { ROLE_THEMES } from "@/ui/roleTheme";
@@ -8,16 +22,30 @@ import { formatMoney } from "@/format";
 import { useToast } from "@/state/toast";
 import { useSession } from "@/state/session";
 import { rustApi } from "@/api/microservices";
+import { supportApi } from "@/api/support";
 import { formatAppError, type FormattedError } from "@/api/errors";
+import { getDb } from "@/firebase/app";
 import { Col } from "@/data/collections";
-import { fetchCollectionWithFallback, where } from "@/data/firestore";
+import { fetchCollectionWithFallback, queryDocuments, where } from "@/data/firestore";
+import {
+  SupplierDashboardPage,
+  SupplierFinancePage,
+  SupplierGigsPage,
+  SupplierInventoryPage,
+  SupplierPamphletsPage,
+  SupplierPartnersPage,
+  SupplierRoutesPage,
+  SupplierSchedulePage,
+} from "@/pages/supplier/SupplierPages";
 import type { UserRole } from "@/types/domain";
 
 const SUPPORT_NAV: NavItem[] = [
   { to: "/ops", label: "Ops & Disputes", icon: <ShieldCheck size={18} />, end: true },
   { to: "/users", label: "Search Users", icon: <MagnifyingGlass size={18} /> },
   { to: "/cash", label: "Cash & Recon", icon: <CurrencyInr size={18} /> },
-  { to: "/config", label: "Geo & Plans", icon: <GlobeHemisphereEast size={18} /> },
+  { to: "/config", label: "Location Directory", icon: <GlobeHemisphereEast size={18} /> },
+  { to: "/plans", label: "Subscription Plans", icon: <Package size={18} /> },
+  { to: "/categories", label: "Inventory Categories", icon: <Tag size={18} /> },
   { to: "/audit", label: "TPAP, AML & Audit", icon: <Scales size={18} /> },
 ];
 
@@ -35,9 +63,9 @@ export function SupportOpsPage() {
   const loadAll = useCallback(async () => {
     try {
       const [uRes, rRes, dRes] = await Promise.all([
-        rustApi.listUsers(),
-        rustApi.listRoleRequests(),
-        rustApi.listDisputes(),
+        rustApi.listUsers().catch(() => ({ users: [] as Record<string, any>[] })),
+        rustApi.listRoleRequests().catch(() => ({ requests: [] as Record<string, any>[] })),
+        rustApi.listDisputes().catch(() => ({ disputes: [] as Record<string, any>[] })),
       ]);
       setUsers(uRes.users || []);
       setRoleRequests(rRes.requests || []);
@@ -295,25 +323,7 @@ export function SupportCashPage() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         <Card className="space-y-3">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-bold text-[#141A16]">Cash Discrepancies &amp; Custody Gate (UC-10)</h2>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={async () => {
-                await rustApi.raiseCashDiscrepancy({
-                  driverId: "drv_ramesh_01",
-                  declaredAmount: 5000,
-                  countedAmount: 4500,
-                  reason: "CASH_SHORTFALL",
-                  notes: "Audit variance flagged",
-                });
-                await loadAll();
-                push("Raised test discrepancy — driver payout gate locked.", "info");
-              }}
-            >
-              <WarningCircle size={14} />
-              Flag Sample Discrepancy
-            </Button>
+            <h2 className="text-base font-bold text-[#141A16]">Cash Discrepancies &amp; Custody Gate</h2>
           </div>
           <div className="divide-y divide-[#E2E6E1]">
             {discrepancies.length === 0 ? (
@@ -438,127 +448,1352 @@ export function SupportCashPage() {
   );
 }
 
+type GeoTab = "countries" | "states" | "districts" | "villages" | "pincodes";
+type EditEntityKind = "country" | "state" | "district" | "village" | "plan";
+
+interface GeoPlansPayload {
+  countries: Array<Record<string, any>>;
+  states: Array<Record<string, any>>;
+  districts: Array<Record<string, any>>;
+  villages: Array<Record<string, any>>;
+  subscriptionPlans: Array<Record<string, any>>;
+  planTariffs: Array<Record<string, any>>;
+}
+
+function slugId(prefix: string, raw: unknown): string {
+  const base = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return base ? `${prefix}_${base}` : `${prefix}_${Date.now()}`;
+}
+
+function normalizeGeoPlansPayload(raw: Record<string, unknown>): GeoPlansPayload {
+  const countries = Array.isArray(raw.countries) ? (raw.countries as Array<Record<string, any>>) : [];
+  const states = Array.isArray(raw.states) ? (raw.states as Array<Record<string, any>>) : [];
+  const districts = Array.isArray(raw.districts) ? (raw.districts as Array<Record<string, any>>) : [];
+  const topVillages = Array.isArray(raw.villages) ? (raw.villages as Array<Record<string, any>>) : [];
+  const subscriptionPlans = Array.isArray(raw.subscriptionPlans)
+    ? (raw.subscriptionPlans as Array<Record<string, any>>)
+    : Array.isArray(raw.plans)
+      ? (raw.plans as Array<Record<string, any>>)
+      : [];
+  const planTariffs = Array.isArray(raw.planTariffs)
+    ? (raw.planTariffs as Array<Record<string, any>>)
+    : Array.isArray(raw.tariffs)
+      ? (raw.tariffs as Array<Record<string, any>>)
+      : [];
+
+  const villageMap = new Map<string, Record<string, any>>();
+  for (const v of topVillages) {
+    const vid = String(v.id || slugId("vil", v.name));
+    villageMap.set(vid, { ...v, id: vid });
+  }
+
+  return {
+    countries: countries.map((c) => ({ ...c, id: String(c.id || slugId("country", c.isoCode || c.name)) })),
+    states: states.map((s) => ({ ...s, id: String(s.id || slugId("state", s.code || s.name)) })),
+    districts: districts.map((d) => ({ ...d, id: String(d.id || slugId("district", d.code || d.name)) })),
+    villages: Array.from(villageMap.values()),
+    subscriptionPlans: subscriptionPlans.map((p) => ({ ...p, id: String(p.id || slugId("plan", p.name)) })),
+    planTariffs: planTariffs.map((t) => ({ ...t, id: String(t.id || slugId("tariff", `${t.planId || "plan"}_${t.billingCycle || "cycle"}`)) })),
+  };
+}
+
 export function SupportConfigPage() {
+  const { user } = useSession();
   const { push } = useToast();
+  const [countries, setCountries] = useState<Array<Record<string, any>>>([]);
+  const [states, setStates] = useState<Array<Record<string, any>>>([]);
+  const [districts, setDistricts] = useState<Array<Record<string, any>>>([]);
   const [villages, setVillages] = useState<Array<Record<string, any>>>([]);
   const [villageRequests, setVillageRequests] = useState<Array<Record<string, any>>>([]);
   const [plans, setPlans] = useState<Array<Record<string, any>>>([]);
-  const [taxProfiles, setTaxProfiles] = useState<Array<Record<string, any>>>([]);
+  const [tariffs, setTariffs] = useState<Array<Record<string, any>>>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<FormattedError | null>(null);
+
+  const [geoTab, setGeoTab] = useState<GeoTab>("countries");
+  const [geoSearch, setGeoSearch] = useState("");
   const [vName, setVName] = useState("");
   const [vPin, setVPin] = useState("");
+  const [vDistrict, setVDistrict] = useState("Prakasam");
+  const vState = "Andhra Pradesh";
+
+  const [importPreview, setImportPreview] = useState<{
+    fileName: string;
+    payload: GeoPlansPayload;
+    counts: Record<string, number>;
+  } | null>(null);
+  const [importMode, setImportMode] = useState<"merge" | "sync">("merge");
+  const [importing, setImporting] = useState(false);
+  const jsonInputRef = useRef<HTMLInputElement>(null);
+
+  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [directoryTab, setDirectoryTab] = useState<"villages" | "districts">("villages");
+  const [directoryLoading, setDirectoryLoading] = useState(false);
+  const [directoryRows, setDirectoryRows] = useState<
+    Array<{ pincode: string; officeName: string; division?: string; region?: string; circle?: string }>
+  >([]);
+  const [directoryQuery, setDirectoryQuery] = useState("");
+  const [dirCountry, setDirCountry] = useState("India");
+  const [dirState, setDirState] = useState("");
+  const [dirDistrict, setDirDistrict] = useState("");
+  const [enablingKey, setEnablingKey] = useState<string | null>(null);
+
+  const [editing, setEditing] = useState<{
+    kind: EditEntityKind;
+    id: string;
+    draft: Record<string, any>;
+  } | null>(null);
+  const [savingEntity, setSavingEntity] = useState(false);
+
+  function openEntityEditor(kind: EditEntityKind, item: Record<string, any>) {
+    const id = String(item.id || "");
+    if (!id) return;
+    if (kind === "plan") {
+      const monthlyTariff = tariffs.find(
+        (t) => (t.planId === id || t.plan_id === id) && (t.billingCycle === "monthly" || t.billing_cycle === "monthly"),
+      );
+      setEditing({
+        kind,
+        id,
+        draft: {
+          ...item,
+          name: String(item.name || ""),
+          description: String(item.description || ""),
+          targetRole: String(item.targetRole || item.target_role || "supplier"),
+          status: String(item.status || "active"),
+          monthly_price: Number(item.monthly_price ?? monthlyTariff?.price ?? monthlyTariff?.amount ?? 0),
+          maxHubs: item.maxHubs ?? "",
+          maxRoutes: item.maxRoutes ?? "",
+          maxGigsPerMonth: item.maxGigsPerMonth ?? "",
+          maxMerchants: item.maxMerchants ?? "",
+          maxDrivers: item.maxDrivers ?? "",
+          featuresText: Array.isArray(item.features) ? item.features.join("\n") : "",
+        },
+      });
+      return;
+    }
+    setEditing({
+      kind,
+      id,
+      draft: {
+        ...item,
+        status: String(item.status || "active"),
+        ...(kind === "village"
+          ? {
+              latitude: item.latitude ?? "",
+              longitude: item.longitude ?? "",
+              geofencePolygonText: item.geofencePolygon ? JSON.stringify(item.geofencePolygon, null, 2) : "",
+            }
+          : {}),
+      },
+    });
+  }
+
+  function updateDraft(patch: Record<string, any>) {
+    setEditing((prev) => (prev ? { ...prev, draft: { ...prev.draft, ...patch } } : null));
+  }
+
+  async function handleSaveEntity(e: FormEvent) {
+    e.preventDefault();
+    if (!editing) return;
+    const { kind, id, draft } = editing;
+
+    if (!String(draft.name || "").trim()) {
+      push("Name is required.", "error");
+      return;
+    }
+    if (kind === "village" && !/^\d{6}$/.test(String(draft.pincode || "").trim())) {
+      push("Enter a valid 6-digit pincode.", "error");
+      return;
+    }
+    let parsedGeofencePolygon: Record<string, any> | undefined;
+    if (kind === "village" && String(draft.geofencePolygonText || "").trim()) {
+      try {
+        const parsed = JSON.parse(String(draft.geofencePolygonText));
+        const ring = parsed?.type === "Polygon" && Array.isArray(parsed?.coordinates?.[0]) ? parsed.coordinates[0] : null;
+        if (!ring || ring.length < 4) {
+          push("GeoJSON Polygon must have type 'Polygon' and a closed ring of at least 4 coordinates.", "error");
+          return;
+        }
+        const first = ring[0];
+        const last = ring[ring.length - 1];
+        if (!Array.isArray(first) || !Array.isArray(last) || Math.abs(first[0] - last[0]) > 1e-6 || Math.abs(first[1] - last[1]) > 1e-6) {
+          push("GeoJSON Polygon outer ring must be closed (first and last coordinate must match).", "error");
+          return;
+        }
+        parsedGeofencePolygon = parsed;
+      } catch {
+        push("Invalid GeoJSON Polygon JSON syntax.", "error");
+        return;
+      }
+    }
+
+    setSavingEntity(true);
+    try {
+      const colMap: Record<EditEntityKind, string> = {
+        country: Col.Countries,
+        state: Col.States,
+        district: Col.Districts,
+        village: Col.Villages,
+        plan: Col.SubscriptionPlans,
+      };
+      const now = new Date().toISOString();
+      let payload: Record<string, any>;
+
+      if (kind === "plan") {
+        const { featuresText, monthly_price, maxHubs, maxRoutes, maxGigsPerMonth, maxMerchants, maxDrivers, ...rest } = draft;
+        const features = String(featuresText || "")
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        payload = {
+          ...rest,
+          id,
+          name: String(draft.name).trim(),
+          description: String(draft.description || "").trim(),
+          targetRole: String(draft.targetRole || "supplier"),
+          status: String(draft.status || "active"),
+          monthly_price: Number(monthly_price) || 0,
+          features,
+          ...(maxHubs !== "" && maxHubs !== undefined ? { maxHubs: Number(maxHubs) } : {}),
+          ...(maxRoutes !== "" && maxRoutes !== undefined ? { maxRoutes: Number(maxRoutes) } : {}),
+          ...(maxGigsPerMonth !== "" && maxGigsPerMonth !== undefined ? { maxGigsPerMonth: Number(maxGigsPerMonth) } : {}),
+          ...(maxMerchants !== "" && maxMerchants !== undefined ? { maxMerchants: Number(maxMerchants) } : {}),
+          ...(maxDrivers !== "" && maxDrivers !== undefined ? { maxDrivers: Number(maxDrivers) } : {}),
+          updatedAt: now,
+        };
+      } else {
+        const { geofencePolygonText: _omitPolyText, ...cleanDraft } = draft;
+        payload = {
+          ...cleanDraft,
+          id,
+          name: String(draft.name).trim(),
+          status: String(draft.status || "active"),
+          ...(kind === "village" && draft.latitude !== "" && draft.latitude !== undefined ? { latitude: Number(draft.latitude) } : {}),
+          ...(kind === "village" && draft.longitude !== "" && draft.longitude !== undefined ? { longitude: Number(draft.longitude) } : {}),
+          ...(kind === "village" && parsedGeofencePolygon ? { geofencePolygon: parsedGeofencePolygon } : {}),
+          updatedAt: now,
+        };
+      }
+
+      await setDoc(doc(getDb(), colMap[kind], id), payload, { merge: true });
+      if (kind === "village") {
+        await rustApi.upsertVillage(id, payload).catch(() => {});
+      }
+
+      setEditing(null);
+      await loadAll();
+      push(`Saved ${kind} "${payload.name}".`, "success");
+    } catch (err) {
+      push(formatAppError(err, `Save ${kind}`).message, "error");
+    } finally {
+      setSavingEntity(false);
+    }
+  }
 
   const loadAll = useCallback(async () => {
+    if (!user) return;
+    setLoading(true);
+    setLoadError(null);
+    let firstErr: unknown = null;
+    const safeQuery = async (col: string, maxRows: number) => {
+      try {
+        const res = await queryDocuments<Record<string, any>>(col, [], maxRows);
+        return res.rows;
+      } catch (err) {
+        if (!firstErr) firstErr = err;
+        return [] as Array<Record<string, any>>;
+      }
+    };
+
     try {
-      const res = await rustApi.getCatalog();
-      setVillages(res.villages || []);
-      setVillageRequests(res.villageRequests || []);
-      setPlans(res.subscriptionPlans || []);
-      setTaxProfiles(res.taxProfiles || []);
-    } catch {
-      // safe fallback
+      const [
+        fsCountries,
+        fsStates,
+        fsDistricts,
+        fsVillages,
+        fsRequests,
+        fsPlans,
+        fsTariffs,
+        catalogRes,
+      ] = await Promise.all([
+        safeQuery(Col.Countries, 500),
+        safeQuery(Col.States, 500),
+        safeQuery(Col.Districts, 1000),
+        safeQuery(Col.Villages, 1000),
+        safeQuery(Col.VillageRequests, 200),
+        safeQuery(Col.SubscriptionPlans, 200),
+        safeQuery(Col.PlanTariffs, 200),
+        rustApi.getCatalog().catch(() => null),
+      ]);
+
+      setCountries(fsCountries);
+      setStates(fsStates);
+      setDistricts(fsDistricts);
+      setVillages(fsVillages.length > 0 ? fsVillages : (catalogRes?.villages || []));
+      setVillageRequests(fsRequests.length > 0 ? fsRequests : (catalogRes?.villageRequests || []));
+      setPlans(fsPlans.length > 0 ? fsPlans : (catalogRes?.subscriptionPlans || []));
+      setTariffs(fsTariffs.length > 0 ? fsTariffs : (catalogRes?.planTariffs || []));
+      if (firstErr) {
+        setLoadError(formatAppError(firstErr, "Load Geo & Plans"));
+      }
+    } catch (err) {
+      setLoadError(formatAppError(err, "Load Geo & Plans"));
+    } finally {
+      setLoading(false);
     }
-  }, []);
+  }, [user]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
+  const pincodeRows = useMemo(() => {
+    const grouped = new Map<string, { pincode: string; villages: string[]; mandal: string; district: string; state: string }>();
+    for (const v of villages) {
+      const pin = String(v.pincode || "").trim();
+      if (!pin) continue;
+      const existing = grouped.get(pin);
+      const vLabel = String(v.name || v.id || "");
+      if (existing) {
+        if (vLabel && !existing.villages.includes(vLabel)) existing.villages.push(vLabel);
+      } else {
+        grouped.set(pin, {
+          pincode: pin,
+          villages: vLabel ? [vLabel] : [],
+          mandal: String(v.mandal || ""),
+          district: String(v.district || ""),
+          state: String(v.state || ""),
+        });
+      }
+    }
+    return Array.from(grouped.values()).sort((a, b) => a.pincode.localeCompare(b.pincode));
+  }, [villages]);
+
+  const filteredQuery = geoSearch.trim().toLowerCase();
+  const matchesSearch = (item: Record<string, unknown>) => {
+    if (!filteredQuery) return true;
+    return JSON.stringify(item).toLowerCase().includes(filteredQuery);
+  };
+
   async function addVillage(e: FormEvent) {
     e.preventDefault();
-    if (!vName.trim() || !/^\d{6}$/.test(vPin.trim())) return;
+    if (!vName.trim() || !/^\d{6}$/.test(vPin.trim())) {
+      push("Enter village name and a valid 6-digit pincode.", "error");
+      return;
+    }
     const id = `vil_${vName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
-    await rustApi.upsertVillage(id, { name: vName.trim(), pincode: vPin.trim(), district: "Prakasam", state: "Andhra Pradesh" });
-    setVName("");
-    setVPin("");
-    await loadAll();
-    push(`Added village ${vName.trim()} to Config Service (:4010).`, "success");
+    const payload = {
+      id,
+      name: vName.trim(),
+      pincode: vPin.trim(),
+      district: vDistrict.trim() || "Prakasam",
+      state: vState.trim() || "Andhra Pradesh",
+      status: "active",
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await setDoc(doc(getDb(), Col.Villages, id), payload, { merge: true });
+      await rustApi.upsertVillage(id, payload).catch(() => {});
+      setVName("");
+      setVPin("");
+      await loadAll();
+      push(`Saved village ${payload.name} (${payload.pincode}) to database.`, "success");
+    } catch (err) {
+      push(formatAppError(err, "Save village").message, "error");
+    }
+  }
+
+  function handleDownloadJson() {
+    const exportPayload: GeoPlansPayload = {
+      countries,
+      states,
+      districts,
+      villages,
+      subscriptionPlans: plans,
+      planTariffs: tariffs,
+    };
+    const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `logikchain-geo-plans-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    push("Downloaded Geo & Plans JSON from database.", "success");
+  }
+
+  async function handleJsonFileSelect(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const rawText = (await file.text()).replace(/^# Content type: JSON\s*/i, "").trim();
+      const parsed = JSON.parse(rawText) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        push("JSON must be an object with keys like countries, states, districts, villages, or subscriptionPlans.", "error");
+        return;
+      }
+      const payload = normalizeGeoPlansPayload(parsed as Record<string, unknown>);
+      const counts = {
+        countries: payload.countries.length,
+        states: payload.states.length,
+        districts: payload.districts.length,
+        villages: payload.villages.length,
+        subscriptionPlans: payload.subscriptionPlans.length,
+        planTariffs: payload.planTariffs.length,
+      };
+      const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
+      if (total === 0) {
+        push("No Geo or Plan records found in this JSON file.", "error");
+        return;
+      }
+      setImportPreview({ fileName: file.name, payload, counts });
+    } catch (err) {
+      push(formatAppError(err, "Parse JSON").message, "error");
+    }
+  }
+
+  async function openPostalDirectory() {
+    setDirectoryOpen(true);
+    if (directoryRows.length > 0) return;
+    setDirectoryLoading(true);
+    try {
+      const res = await fetch("/india-pincodes-index.json");
+      if (!res.ok) throw new Error(`Failed to load postal directory (${res.status})`);
+      const data = (await res.json()) as Array<{
+        pincode: string;
+        officeName: string;
+        division?: string;
+        region?: string;
+        circle?: string;
+      }>;
+      setDirectoryRows(Array.isArray(data) ? data : []);
+    } catch (err) {
+      push(formatAppError(err, "Load postal directory").message, "error");
+    } finally {
+      setDirectoryLoading(false);
+    }
+  }
+
+  async function enableVillageFromDirectory(entry: {
+    pincode: string;
+    officeName: string;
+    division?: string;
+    region?: string;
+    circle?: string;
+  }) {
+    const cleanName = entry.officeName.replace(/\s+(B\.O|S\.O|H\.O|BO|SO|HO)$/i, "").trim() || entry.officeName.trim();
+    const key = `${cleanName.toLowerCase()}_${entry.pincode}`;
+    setEnablingKey(key);
+    try {
+      const id = `vil_${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "")}_${entry.pincode}`;
+      const payload = {
+        id,
+        name: cleanName,
+        pincode: entry.pincode,
+        district: entry.division || "",
+        state: entry.circle || "",
+        region: entry.region || "",
+        status: "active",
+        serviceable: true,
+        updatedAt: new Date().toISOString(),
+      };
+      await setDoc(doc(getDb(), Col.Villages, id), payload, { merge: true });
+      await rustApi.upsertVillage(id, payload).catch(() => {});
+      await loadAll();
+      push(`Enabled serviceable village: ${cleanName} (${entry.pincode}).`, "success");
+    } catch (err) {
+      push(formatAppError(err, "Enable village").message, "error");
+    } finally {
+      setEnablingKey(null);
+    }
+  }
+
+  async function enableDistrictFromDirectory(entry: { division: string; circle: string; region?: string }) {
+    const name = entry.division.trim();
+    const stateName = entry.circle.trim();
+    if (!name) return;
+    const key = `dist_${stateName.toLowerCase()}_${name.toLowerCase()}`;
+    setEnablingKey(key);
+    try {
+      const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+      const matchedState = states.find((s) => String(s.name || "").trim().toLowerCase() === stateName.toLowerCase());
+      const stateId = matchedState ? String(matchedState.id) : `state_${slugify(stateName)}`;
+      const id = `district_${slugify(stateName)}_${slugify(name)}`;
+      const payload = {
+        id,
+        name,
+        code: slugify(name).slice(0, 4).toUpperCase(),
+        stateId,
+        state_id: stateId,
+        state: stateName,
+        countryId: "country_in",
+        country_id: "country_in",
+        region: entry.region || "",
+        status: "active",
+        serviceable: true,
+        updatedAt: new Date().toISOString(),
+      };
+      await setDoc(doc(getDb(), Col.Districts, id), payload, { merge: true });
+      await loadAll();
+      push(`Enabled serviceable district: ${name} (${stateName}).`, "success");
+    } catch (err) {
+      push(formatAppError(err, "Enable district").message, "error");
+    } finally {
+      setEnablingKey(null);
+    }
+  }
+
+  const dirCountryOptions = useMemo(() => {
+    const names = new Set<string>(["India"]);
+    for (const c of countries) {
+      const n = String(c.name || "").trim();
+      if (n) names.add(n);
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [countries]);
+
+  const dirStateOptions = useMemo(() => {
+    if (dirCountry && dirCountry.toLowerCase() !== "india") return [];
+    const set = new Set<string>();
+    for (const row of directoryRows) {
+      const c = (row.circle || "").trim();
+      if (c) set.add(c);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [directoryRows, dirCountry]);
+
+  const dirDistrictOptions = useMemo(() => {
+    if (dirCountry && dirCountry.toLowerCase() !== "india") return [];
+    const set = new Set<string>();
+    for (const row of directoryRows) {
+      const c = (row.circle || "").trim();
+      const d = (row.division || "").trim();
+      if (!d) continue;
+      if (dirState && c.toLowerCase() !== dirState.toLowerCase()) continue;
+      set.add(d);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [directoryRows, dirCountry, dirState]);
+
+  const directoryMatches = useMemo(() => {
+    if (dirCountry && dirCountry.toLowerCase() !== "india") return [];
+    const q = directoryQuery.trim().toLowerCase();
+    const out: typeof directoryRows = [];
+    for (const row of directoryRows) {
+      const circle = (row.circle || "").trim();
+      const division = (row.division || "").trim();
+      if (dirState && circle.toLowerCase() !== dirState.toLowerCase()) continue;
+      if (dirDistrict && division.toLowerCase() !== dirDistrict.toLowerCase()) continue;
+      if (
+        !q ||
+        row.pincode.toLowerCase().includes(q) ||
+        row.officeName.toLowerCase().includes(q) ||
+        division.toLowerCase().includes(q) ||
+        circle.toLowerCase().includes(q)
+      ) {
+        out.push(row);
+        if (out.length >= 50) break;
+      }
+    }
+    return out;
+  }, [directoryRows, directoryQuery, dirCountry, dirState, dirDistrict]);
+
+  const directoryDistrictMatches = useMemo(() => {
+    if (dirCountry && dirCountry.toLowerCase() !== "india") return [];
+    const q = directoryQuery.trim().toLowerCase();
+    const seen = new Map<string, { division: string; circle: string; region?: string }>();
+    for (const row of directoryRows) {
+      const division = (row.division || "").trim();
+      const circle = (row.circle || "").trim();
+      if (!division) continue;
+      if (dirState && circle.toLowerCase() !== dirState.toLowerCase()) continue;
+      if (dirDistrict && division.toLowerCase() !== dirDistrict.toLowerCase()) continue;
+      if (
+        q &&
+        !division.toLowerCase().includes(q) &&
+        !circle.toLowerCase().includes(q) &&
+        !(row.region || "").toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      const key = `${circle.toLowerCase()}__${division.toLowerCase()}`;
+      if (!seen.has(key)) {
+        seen.set(key, { division, circle, region: row.region });
+        if (seen.size >= 50) break;
+      }
+    }
+    return Array.from(seen.values());
+  }, [directoryRows, directoryQuery, dirCountry, dirState, dirDistrict]);
+
+  async function handleConfirmImport() {
+    if (!importPreview) return;
+    setImporting(true);
+    try {
+      const db = getDb();
+      const ops: Array<
+        | { type: "set"; col: string; id: string; data: Record<string, any> }
+        | { type: "delete"; col: string; id: string }
+      > = [];
+
+      const collections: Array<{ col: string; rows: Array<Record<string, any>> }> = [
+        { col: Col.Countries, rows: importPreview.payload.countries },
+        { col: Col.States, rows: importPreview.payload.states },
+        { col: Col.Districts, rows: importPreview.payload.districts },
+        { col: Col.Villages, rows: importPreview.payload.villages },
+        { col: Col.SubscriptionPlans, rows: importPreview.payload.subscriptionPlans },
+        { col: Col.PlanTariffs, rows: importPreview.payload.planTariffs },
+      ];
+
+      let deleteCount = 0;
+      if (importMode === "sync") {
+        const activeCols = collections.filter((c) => c.rows.length > 0);
+        const existingPerCol = await Promise.all(
+          activeCols.map((c) =>
+            queryDocuments<Record<string, any>>(c.col, [], 25000)
+              .then((r) => ({ col: c.col, existingIds: r.rows.map((row) => String(row.id)) }))
+              .catch(() => ({ col: c.col, existingIds: [] as string[] })),
+          ),
+        );
+        for (const { col, existingIds } of existingPerCol) {
+          const targetRows = activeCols.find((c) => c.col === col)?.rows || [];
+          const incomingIds = new Set(targetRows.map((r) => String(r.id)));
+          for (const existingId of existingIds) {
+            if (existingId && !incomingIds.has(existingId)) {
+              ops.push({ type: "delete", col, id: existingId });
+              deleteCount += 1;
+            }
+          }
+        }
+      }
+
+      let upsertCount = 0;
+      for (const { col, rows } of collections) {
+        for (const row of rows) {
+          ops.push({ type: "set", col, id: String(row.id), data: row });
+          upsertCount += 1;
+        }
+      }
+
+      for (let i = 0; i < ops.length; i += 400) {
+        const batch = writeBatch(db);
+        for (const op of ops.slice(i, i + 400)) {
+          const ref = doc(db, op.col, op.id);
+          if (op.type === "delete") {
+            batch.delete(ref);
+          } else {
+            batch.set(ref, op.data, { merge: true });
+          }
+        }
+        await batch.commit();
+      }
+
+      setImportPreview(null);
+      await loadAll();
+      push(
+        deleteCount > 0
+          ? `Synced ${upsertCount} records and removed ${deleteCount} missing records.`
+          : `Imported ${upsertCount} Geo & Plan records into database.`,
+        "success",
+      );
+    } catch (err) {
+      push(formatAppError(err, "Import JSON").message, "error");
+    } finally {
+      setImporting(false);
+    }
   }
 
   return (
-    <WorkspaceLayout title="4-Tier Geo-Hierarchy, Plans & Tax Rules" roleLabel="Support Ops" navItems={SUPPORT_NAV}>
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-        <Card className="space-y-4">
-          <h2 className="text-base font-bold text-[#141A16]">Villages &amp; Pending Requests (UC-22)</h2>
-          <form onSubmit={addVillage} className="flex items-end gap-2">
-            <Input label="Village name" value={vName} onChange={(e) => setVName(e.target.value)} placeholder="Ongole Rural" />
-            <Input label="Pincode" value={vPin} onChange={(e) => setVPin(e.target.value)} placeholder="523001" maxLength={6} className="w-28" />
-            <Button type="submit">Add</Button>
-          </form>
+    <WorkspaceLayout
+      title="Location Directory"
+      roleLabel="Support Ops"
+      navItems={SUPPORT_NAV}
+      actions={
+        <div className="flex items-center gap-2">
+          <input
+            ref={jsonInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={(e) => void handleJsonFileSelect(e)}
+            className="hidden"
+            aria-label="Upload Geo and Plans JSON"
+          />
+          <Button size="sm" variant="secondary" onClick={() => void openPostalDirectory()}>
+            <MagnifyingGlass size={15} />
+            Directory Lookup
+          </Button>
+          <Button size="sm" variant="secondary" onClick={handleDownloadJson} disabled={loading}>
+            <DownloadSimple size={15} />
+            Download JSON
+          </Button>
+          <Button size="sm" onClick={() => jsonInputRef.current?.click()} disabled={importing}>
+            <UploadSimple size={15} />
+            Load JSON
+          </Button>
+        </div>
+      }
+    >
+      {loadError && <ErrorBanner {...loadError} onRetry={() => void loadAll()} />}
 
-          {villageRequests.filter((r) => r.status === "pending_support_review").length > 0 && (
-            <div className="rounded-[10px] border border-[#FDE68A] bg-[#FEF3C7]/40 p-3 space-y-2">
-              <div className="text-xs font-bold text-[#92400E]">Pending Village Requests</div>
-              {villageRequests
-                .filter((r) => r.status === "pending_support_review")
-                .map((r) => (
-                  <div key={String(r.id)} className="flex items-center justify-between text-xs">
-                    <span>{String(r.name)} ({String(r.pincode)})</span>
-                    <div className="flex gap-1.5">
-                      <Button
-                        size="sm"
-                        onClick={async () => {
-                          await rustApi.approveVillageRequest(String(r.id));
-                          await loadAll();
-                          push(`Approved village ${String(r.name)}!`, "success");
-                        }}
-                      >
-                        Approve
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        onClick={async () => {
-                          await rustApi.rejectVillageRequest(String(r.id), { rejectionReason: "Outside hub radius" });
-                          await loadAll();
-                        }}
-                      >
-                        Reject
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <button type="button" onClick={() => setGeoTab("countries")} className="text-left">
+          <StatTile label="Countries" value={countries.length} meta="Click to view" />
+        </button>
+        <button type="button" onClick={() => setGeoTab("states")} className="text-left">
+          <StatTile label="States" value={states.length} meta="Click to view" />
+        </button>
+        <button type="button" onClick={() => setGeoTab("districts")} className="text-left">
+          <StatTile label="Districts" value={districts.length} meta="Click to view" />
+        </button>
+        <button type="button" onClick={() => setGeoTab("villages")} className="text-left">
+          <StatTile label="Villages" value={villages.length} meta="Click to view" />
+        </button>
+        <button type="button" onClick={() => setGeoTab("pincodes")} className="text-left">
+          <StatTile label="Pincodes" value={pincodeRows.length} meta="Unique postal" />
+        </button>
+        <StatTile label="Plans" value={plans.length} meta={`${tariffs.length} tariffs`} />
+      </div>
+
+      {importPreview && (
+        <Card className="border-2 border-[#007CB8] bg-[#F5FAFD] space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-[#10182C]">Ready to import: {importPreview.fileName}</h2>
+              <p className="text-xs text-[#526058]">
+                Existing records with matching IDs will be merged/updated; new IDs will be created.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setImportPreview(null)}
+              aria-label="Cancel JSON import"
+              className="rounded p-1 text-[#526058] hover:text-[#141A16]"
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {Object.entries(importPreview.counts)
+              .filter(([, count]) => count > 0)
+              .map(([key, count]) => (
+                <Badge key={key} tone="info">
+                  {count} {key}
+                </Badge>
+              ))}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <label
+              className={`flex items-start gap-2.5 rounded-[10px] border p-2.5 cursor-pointer text-xs ${
+                importMode === "merge"
+                  ? "border-[#007CB8] bg-white"
+                  : "border-[#E2E6E1] bg-white/60"
+              }`}
+            >
+              <input
+                type="radio"
+                name="importMode"
+                checked={importMode === "merge"}
+                onChange={() => setImportMode("merge")}
+                className="mt-0.5"
+              />
+              <div>
+                <div className="font-bold text-[#141A16]">Add &amp; update only</div>
+                <div className="text-[#526058]">Upserts records from JSON and keeps all other existing records.</div>
+              </div>
+            </label>
+            <label
+              className={`flex items-start gap-2.5 rounded-[10px] border p-2.5 cursor-pointer text-xs ${
+                importMode === "sync"
+                  ? "border-[#B91C1C] bg-[#FEF2F2]/60"
+                  : "border-[#E2E6E1] bg-white/60"
+              }`}
+            >
+              <input
+                type="radio"
+                name="importMode"
+                checked={importMode === "sync"}
+                onChange={() => setImportMode("sync")}
+                className="mt-0.5"
+              />
+              <div>
+                <div className="font-bold text-[#991B1B]">Add, update &amp; remove missing</div>
+                <div className="text-[#7F1D1D]">
+                  Deletes existing records in the included collections that are not in this JSON.
+                </div>
+              </div>
+            </label>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant={importMode === "sync" ? "danger" : "primary"}
+              onClick={() => void handleConfirmImport()}
+              loading={importing}
+            >
+              {importing
+                ? "Applying..."
+                : importMode === "sync"
+                  ? "Sync & Remove Missing"
+                  : "Apply to Database"}
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => setImportPreview(null)} disabled={importing}>
+              Cancel
+            </Button>
+          </div>
+        </Card>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <Card className="lg:col-span-12 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-bold text-[#141A16]">Geo-Hierarchy Database</h2>
+            <Input
+              value={geoSearch}
+              onChange={(e) => setGeoSearch(e.target.value)}
+              placeholder="Filter country, state, district, village or pincode..."
+              className="w-full sm:w-64"
+            />
+          </div>
+
+          <div className="flex flex-wrap gap-1.5 border-b border-[#E2E6E1] pb-3">
+            {(
+              [
+                { id: "countries", label: `Countries (${countries.length})` },
+                { id: "states", label: `States (${states.length})` },
+                { id: "districts", label: `Districts (${districts.length})` },
+                { id: "villages", label: `Villages (${villages.length})` },
+                { id: "pincodes", label: `Pincodes (${pincodeRows.length})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setGeoTab(tab.id)}
+                className={`rounded-[8px] px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  geoTab === tab.id
+                    ? "bg-[#10182C] text-white"
+                    : "bg-[#F7F8F6] text-[#526058] hover:bg-[#EDF0EB]"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {geoTab === "countries" && (
+            <div className="divide-y divide-[#E2E6E1] max-h-[420px] overflow-y-auto">
+              {countries.filter(matchesSearch).map((c) => (
+                <div key={String(c.id)} className="py-2.5 flex items-center justify-between gap-3 text-sm">
+                  <div>
+                    <div className="font-semibold text-[#141A16]">
+                      {String(c.name || c.id)} ({String(c.isoCode || "")})
+                    </div>
+                    <div className="text-xs text-[#526058]">
+                      Currency: {String(c.currencyCode || "")} {String(c.currencySymbol || "")} · Prefix: {String(c.mobilePrefix || "")} · TZ: {String(c.timezone || "")}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Badge tone={c.status === "active" ? "accent" : "neutral"}>{String(c.status || "active")}</Badge>
+                    <Button size="sm" variant="secondary" onClick={() => openEntityEditor("country", c)}>
+                      <PencilSimple size={14} />
+                      Edit
+                    </Button>
+                  </div>
+                </div>
+              ))}
+              {countries.filter(matchesSearch).length === 0 && (
+                <p className="py-6 text-center text-xs text-[#526058]">No countries found in database.</p>
+              )}
+            </div>
+          )}
+
+          {geoTab === "states" && (
+            <div className="divide-y divide-[#E2E6E1] max-h-[420px] overflow-y-auto">
+              {states.filter(matchesSearch).map((s) => (
+                <div key={String(s.id)} className="py-2.5 flex items-center justify-between gap-3 text-sm">
+                  <div>
+                    <div className="font-semibold text-[#141A16]">
+                      {String(s.name || s.id)} ({String(s.code || "")})
+                    </div>
+                    <div className="text-xs text-[#526058]">
+                      Country: {String(countries.find((c) => c.id === s.countryId)?.name || s.countryId || "—")}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Badge tone={s.status === "active" ? "accent" : "neutral"}>{String(s.status || "active")}</Badge>
+                    <Button size="sm" variant="secondary" onClick={() => openEntityEditor("state", s)}>
+                      <PencilSimple size={14} />
+                      Edit
+                    </Button>
+                  </div>
+                </div>
+              ))}
+              {states.filter(matchesSearch).length === 0 && (
+                <p className="py-6 text-center text-xs text-[#526058]">No states found in database.</p>
+              )}
+            </div>
+          )}
+
+          {geoTab === "districts" && (
+            <div className="divide-y divide-[#E2E6E1] max-h-[420px] overflow-y-auto">
+              {districts.filter(matchesSearch).map((d) => (
+                <div key={String(d.id)} className="py-2.5 flex items-center justify-between gap-3 text-sm">
+                  <div>
+                    <div className="font-semibold text-[#141A16]">
+                      {String(d.name || d.id)} ({String(d.code || "")})
+                    </div>
+                    <div className="text-xs text-[#526058]">
+                      State: {String(states.find((s) => s.id === d.stateId)?.name || d.stateId || "—")}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Badge tone={d.status === "active" ? "accent" : "neutral"}>{String(d.status || "active")}</Badge>
+                    <Button size="sm" variant="secondary" onClick={() => openEntityEditor("district", d)}>
+                      <PencilSimple size={14} />
+                      Edit
+                    </Button>
+                  </div>
+                </div>
+              ))}
+              {districts.filter(matchesSearch).length === 0 && (
+                <p className="py-6 text-center text-xs text-[#526058]">No districts found in database.</p>
+              )}
+            </div>
+          )}
+
+          {geoTab === "villages" && (
+            <div className="space-y-4">
+              <form onSubmit={addVillage} className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-end">
+                <Input label="Village name" value={vName} onChange={(e) => setVName(e.target.value)} placeholder="Ongole Rural" className="sm:col-span-2" />
+                <Input label="Pincode" value={vPin} onChange={(e) => setVPin(e.target.value)} placeholder="523001" maxLength={6} />
+                <Input label="District" value={vDistrict} onChange={(e) => setVDistrict(e.target.value)} placeholder="Prakasam" />
+                <Button type="submit">Add Village</Button>
+              </form>
+
+              {villageRequests.filter((r) => r.status === "pending_support_review").length > 0 && (
+                <div className="rounded-[10px] border border-[#FDE68A] bg-[#FEF3C7]/40 p-3 space-y-2">
+                  <div className="text-xs font-bold text-[#92400E]">Pending Village Requests (UC-22)</div>
+                  {villageRequests
+                    .filter((r) => r.status === "pending_support_review")
+                    .map((r) => (
+                      <div key={String(r.id)} className="flex items-center justify-between text-xs">
+                        <span>{String(r.name)} ({String(r.pincode)})</span>
+                        <div className="flex gap-1.5">
+                          <Button
+                            size="sm"
+                            onClick={async () => {
+                              await rustApi.approveVillageRequest(String(r.id));
+                              await loadAll();
+                              push(`Approved village ${String(r.name)}!`, "success");
+                            }}
+                          >
+                            Approve
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            onClick={async () => {
+                              await rustApi.rejectVillageRequest(String(r.id), { rejectionReason: "Outside hub radius" });
+                              await loadAll();
+                            }}
+                          >
+                            Reject
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              )}
+
+              <div className="divide-y divide-[#E2E6E1] max-h-[360px] overflow-y-auto">
+                {villages.filter(matchesSearch).map((v) => (
+                  <div key={String(v.id)} className="py-2.5 flex items-center justify-between gap-3 text-sm">
+                    <div>
+                      <div className="font-semibold text-[#141A16]">
+                        {String(v.name || v.id)} · <span className="font-mono text-xs">{String(v.pincode || "—")}</span>
+                      </div>
+                      <div className="text-xs text-[#526058]">
+                        {[v.mandal, v.district, v.state].filter(Boolean).join(", ") || "—"}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Badge tone="accent">{String(v.tier || "Active")}</Badge>
+                      <Button size="sm" variant="secondary" onClick={() => openEntityEditor("village", v)}>
+                        <PencilSimple size={14} />
+                        Edit
                       </Button>
                     </div>
                   </div>
                 ))}
+                {villages.filter(matchesSearch).length === 0 && (
+                  <p className="py-6 text-center text-xs text-[#526058]">No villages found in database.</p>
+                )}
+              </div>
             </div>
           )}
 
-          <div className="divide-y divide-[#E2E6E1]">
-            {villages.map((v) => (
-              <div key={String(v.id)} className="py-2.5 flex items-center justify-between text-sm">
-                <span>{String(v.name)}, {String(v.district)} ({String(v.pincode)})</span>
-                <Badge tone="accent">{String(v.active_merchants || 1)} PUDOs</Badge>
-              </div>
-            ))}
-          </div>
-        </Card>
-
-        <div className="space-y-6">
-          <Card className="space-y-3">
-            <h2 className="text-base font-bold text-[#141A16]">Subscription Plans (UC-23)</h2>
-            <div className="divide-y divide-[#E2E6E1]">
-              {plans.map((p) => (
-                <div key={String(p.id)} className="py-2.5 flex items-center justify-between text-sm">
+          {geoTab === "pincodes" && (
+            <div className="divide-y divide-[#E2E6E1] max-h-[420px] overflow-y-auto">
+              {pincodeRows.filter(matchesSearch).map((p) => (
+                <div key={p.pincode} className="py-2.5 flex items-center justify-between gap-3 text-sm">
                   <div>
-                    <div className="font-semibold text-[#141A16]">{String(p.name)}</div>
-                    <div className="text-xs text-[#526058]">{formatMoney(Number(p.monthly_price || 0))}/month</div>
+                    <div className="font-mono font-bold text-[#141A16]">{p.pincode}</div>
+                    <div className="text-xs text-[#526058]">
+                      Villages: {p.villages.join(", ") || "—"} · {[p.mandal, p.district, p.state].filter(Boolean).join(", ")}
+                    </div>
                   </div>
-                  <Badge tone="neutral">{String(p.target_role)}</Badge>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Badge tone="info">{p.villages.length} village{p.villages.length === 1 ? "" : "s"}</Badge>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        const match = villages.find((v) => String(v.pincode || "").trim() === p.pincode);
+                        if (match && p.villages.length === 1) {
+                          openEntityEditor("village", match);
+                        } else {
+                          setGeoSearch(p.pincode);
+                          setGeoTab("villages");
+                        }
+                      }}
+                    >
+                      <PencilSimple size={14} />
+                      {p.villages.length === 1 ? "Edit" : "Villages"}
+                    </Button>
+                  </div>
                 </div>
               ))}
+              {pincodeRows.filter(matchesSearch).length === 0 && (
+                <p className="py-6 text-center text-xs text-[#526058]">No pincodes found in database.</p>
+              )}
             </div>
-          </Card>
-
-          <Card className="space-y-3">
-            <h2 className="text-base font-bold text-[#141A16]">Commodity GST Profiles (UC-24)</h2>
-            <div className="divide-y divide-[#E2E6E1]">
-              {taxProfiles.map((tp) => (
-                <div key={String(tp.id)} className="py-2 flex items-center justify-between text-xs">
-                  <span>{String(tp.category)} (HSN {String(tp.hsn_prefix)})</span>
-                  <Badge tone="info">{String(tp.gst_rate)}% GST ({String(tp.cgst_rate)}% + {String(tp.sgst_rate)}%)</Badge>
-                </div>
-              ))}
-            </div>
-          </Card>
-        </div>
+          )}
+        </Card>
       </div>
+
+      <Modal
+        open={Boolean(editing)}
+        title={
+          editing
+            ? `Edit ${
+                editing.kind === "plan"
+                  ? "Subscription Plan"
+                  : editing.kind.charAt(0).toUpperCase() + editing.kind.slice(1)
+              }`
+            : "Edit"
+        }
+        subtitle={editing ? `ID: ${editing.id}` : undefined}
+        onClose={() => !savingEntity && setEditing(null)}
+      >
+        {editing && (
+          <form onSubmit={handleSaveEntity} className="space-y-3">
+            {editing.kind === "country" && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Input label="Country name" value={String(editing.draft.name || "")} onChange={(e) => updateDraft({ name: e.target.value })} required />
+                  <Input label="ISO code" value={String(editing.draft.isoCode || "")} onChange={(e) => updateDraft({ isoCode: e.target.value.toUpperCase() })} />
+                  <Input label="Currency code" value={String(editing.draft.currencyCode || "")} onChange={(e) => updateDraft({ currencyCode: e.target.value.toUpperCase() })} />
+                  <Input label="Currency symbol" value={String(editing.draft.currencySymbol || "")} onChange={(e) => updateDraft({ currencySymbol: e.target.value })} />
+                  <Input label="Mobile prefix" value={String(editing.draft.mobilePrefix || "")} onChange={(e) => updateDraft({ mobilePrefix: e.target.value })} />
+                  <Input label="Timezone" value={String(editing.draft.timezone || "")} onChange={(e) => updateDraft({ timezone: e.target.value })} />
+                </div>
+                <Select label="Status" value={String(editing.draft.status || "active")} onChange={(e) => updateDraft({ status: e.target.value })}>
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive</option>
+                </Select>
+              </>
+            )}
+
+            {editing.kind === "state" && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Input label="State name" value={String(editing.draft.name || "")} onChange={(e) => updateDraft({ name: e.target.value })} required />
+                  <Input label="State code" value={String(editing.draft.code || "")} onChange={(e) => updateDraft({ code: e.target.value.toUpperCase() })} />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Select label="Country" value={String(editing.draft.countryId || "")} onChange={(e) => updateDraft({ countryId: e.target.value })}>
+                    <option value="">Select country</option>
+                    {countries.map((c) => (
+                      <option key={String(c.id)} value={String(c.id)}>
+                        {String(c.name || c.id)}
+                      </option>
+                    ))}
+                  </Select>
+                  <Select label="Status" value={String(editing.draft.status || "active")} onChange={(e) => updateDraft({ status: e.target.value })}>
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                  </Select>
+                </div>
+              </>
+            )}
+
+            {editing.kind === "district" && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Input label="District name" value={String(editing.draft.name || "")} onChange={(e) => updateDraft({ name: e.target.value })} required />
+                  <Input label="District code" value={String(editing.draft.code || "")} onChange={(e) => updateDraft({ code: e.target.value.toUpperCase() })} />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Select label="State" value={String(editing.draft.stateId || "")} onChange={(e) => updateDraft({ stateId: e.target.value })}>
+                    <option value="">Select state</option>
+                    {states.map((s) => (
+                      <option key={String(s.id)} value={String(s.id)}>
+                        {String(s.name || s.id)}
+                      </option>
+                    ))}
+                  </Select>
+                  <Select label="Status" value={String(editing.draft.status || "active")} onChange={(e) => updateDraft({ status: e.target.value })}>
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                  </Select>
+                </div>
+              </>
+            )}
+
+            {editing.kind === "village" && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Input label="Village name" value={String(editing.draft.name || "")} onChange={(e) => updateDraft({ name: e.target.value })} required />
+                  <Input label="Pincode" value={String(editing.draft.pincode || "")} onChange={(e) => updateDraft({ pincode: e.target.value })} maxLength={6} required />
+                  <Input label="Mandal" value={String(editing.draft.mandal || "")} onChange={(e) => updateDraft({ mandal: e.target.value })} />
+                  <Input label="District" value={String(editing.draft.district || "")} onChange={(e) => updateDraft({ district: e.target.value })} />
+                  <Input label="State" value={String(editing.draft.state || "")} onChange={(e) => updateDraft({ state: e.target.value })} />
+                  <Input label="Tier" value={String(editing.draft.tier || "")} onChange={(e) => updateDraft({ tier: e.target.value })} placeholder="Tier 3" />
+                  <Input label="Latitude" type="number" step="any" value={String(editing.draft.latitude ?? "")} onChange={(e) => updateDraft({ latitude: e.target.value })} placeholder="15.2167" />
+                  <Input label="Longitude" type="number" step="any" value={String(editing.draft.longitude ?? "")} onChange={(e) => updateDraft({ longitude: e.target.value })} placeholder="79.9000" />
+                </div>
+                <label className="block space-y-1 text-xs">
+                  <span className="font-semibold text-[#526058]">GeoJSON Polygon Geofence (optional)</span>
+                  <textarea
+                    rows={4}
+                    className="w-full rounded-lg border border-[#D4DDD8] px-3 py-2 font-mono text-xs text-[#1D2B24] focus:border-[#1E6F4E] focus:outline-none"
+                    placeholder='{"type":"Polygon","coordinates":[[[79.895,15.212],[79.905,15.212],[79.905,15.221],[79.895,15.221],[79.895,15.212]]]}'
+                    value={String(editing.draft.geofencePolygonText || "")}
+                    onChange={(e) => updateDraft({ geofencePolygonText: e.target.value })}
+                  />
+                </label>
+                <Select label="Status" value={String(editing.draft.status || "active")} onChange={(e) => updateDraft({ status: e.target.value })}>
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive</option>
+                </Select>
+              </>
+            )}
+
+            {editing.kind === "plan" && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Input label="Plan name" value={String(editing.draft.name || "")} onChange={(e) => updateDraft({ name: e.target.value })} required />
+                  <Select label="Target role" value={String(editing.draft.targetRole || "supplier")} onChange={(e) => updateDraft({ targetRole: e.target.value })}>
+                    <option value="supplier">Supplier</option>
+                    <option value="merchant">Merchant</option>
+                    <option value="vehicle">Vehicle / Driver</option>
+                    <option value="buyer">Buyer</option>
+                  </Select>
+                  <Input label="Monthly price (INR)" type="number" min={0} value={String(editing.draft.monthly_price ?? 0)} onChange={(e) => updateDraft({ monthly_price: e.target.value })} />
+                  <Select label="Status" value={String(editing.draft.status || "active")} onChange={(e) => updateDraft({ status: e.target.value })}>
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                  </Select>
+                </div>
+                <Input label="Description" value={String(editing.draft.description || "")} onChange={(e) => updateDraft({ description: e.target.value })} />
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  <Input label="Max hubs" type="number" value={String(editing.draft.maxHubs ?? "")} onChange={(e) => updateDraft({ maxHubs: e.target.value })} />
+                  <Input label="Max routes" type="number" value={String(editing.draft.maxRoutes ?? "")} onChange={(e) => updateDraft({ maxRoutes: e.target.value })} />
+                  <Input label="Max gigs/mo" type="number" value={String(editing.draft.maxGigsPerMonth ?? "")} onChange={(e) => updateDraft({ maxGigsPerMonth: e.target.value })} />
+                  <Input label="Max merchants" type="number" value={String(editing.draft.maxMerchants ?? "")} onChange={(e) => updateDraft({ maxMerchants: e.target.value })} />
+                  <Input label="Max drivers" type="number" value={String(editing.draft.maxDrivers ?? "")} onChange={(e) => updateDraft({ maxDrivers: e.target.value })} />
+                </div>
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-[#141A16]">Features (one per line)</span>
+                  <textarea
+                    rows={3}
+                    value={String(editing.draft.featuresText || "")}
+                    onChange={(e) => updateDraft({ featuresText: e.target.value })}
+                    className="w-full rounded-[10px] border border-[#CBD2C9] bg-white px-3 py-2 text-xs text-[#141A16] focus:border-[#007CB8] focus:outline-none"
+                  />
+                </label>
+              </>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
+              <Button type="button" variant="secondary" onClick={() => setEditing(null)} disabled={savingEntity}>
+                Cancel
+              </Button>
+              <Button type="submit" loading={savingEntity}>
+                {savingEntity ? "Saving..." : "Save changes"}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+      <Modal
+        open={directoryOpen}
+        title="Enable Serviceable Villages & Districts from Directory"
+        subtitle="Searches static /india-pincodes-index.json (19,312 all-India entries) with zero database reads. Only enabled records are added to Firestore."
+        onClose={() => setDirectoryOpen(false)}
+      >
+        <div className="space-y-3">
+          <div className="flex gap-1.5 border-b border-[#E2E6E1] pb-2">
+            <button
+              type="button"
+              onClick={() => setDirectoryTab("villages")}
+              className={`rounded-[8px] px-3 py-1.5 text-xs font-semibold ${
+                directoryTab === "villages" ? "bg-[#10182C] text-white" : "bg-[#F7F8F6] text-[#526058]"
+              }`}
+            >
+              Villages / Pincodes
+            </button>
+            <button
+              type="button"
+              onClick={() => setDirectoryTab("districts")}
+              className={`rounded-[8px] px-3 py-1.5 text-xs font-semibold ${
+                directoryTab === "districts" ? "bg-[#10182C] text-white" : "bg-[#F7F8F6] text-[#526058]"
+              }`}
+            >
+              Districts / Divisions
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <Select
+              label="Country"
+              value={dirCountry}
+              onChange={(e) => {
+                setDirCountry(e.target.value);
+                setDirState("");
+                setDirDistrict("");
+              }}
+            >
+              <option value="">All countries</option>
+              {dirCountryOptions.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </Select>
+            <Select
+              label="State / Circle"
+              value={dirState}
+              onChange={(e) => {
+                setDirState(e.target.value);
+                setDirDistrict("");
+              }}
+            >
+              <option value="">All states</option>
+              {dirStateOptions.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </Select>
+            <Select
+              label="District / Division"
+              value={dirDistrict}
+              onChange={(e) => setDirDistrict(e.target.value)}
+            >
+              <option value="">All districts</option>
+              {dirDistrictOptions.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <Input
+            value={directoryQuery}
+            onChange={(e) => setDirectoryQuery(e.target.value)}
+            placeholder={
+              directoryTab === "villages"
+                ? "Search by pincode (e.g. 523105), post office, division, or state..."
+                : "Search by district/division or state/circle..."
+            }
+          />
+          {directoryLoading ? (
+            <p className="py-6 text-center text-xs text-[#526058]">Loading India postal directory JSON...</p>
+          ) : directoryTab === "villages" ? (
+            <div className="divide-y divide-[#E2E6E1] max-h-[360px] overflow-y-auto">
+              {directoryMatches.map((entry) => {
+                const cleanName =
+                  entry.officeName.replace(/\s+(B\.O|S\.O|H\.O|BO|SO|HO)$/i, "").trim() || entry.officeName.trim();
+                const key = `${cleanName.toLowerCase()}_${entry.pincode}`;
+                const alreadyEnabled = villages.some(
+                  (v) =>
+                    String(v.pincode || "").trim() === entry.pincode &&
+                    String(v.name || "").trim().toLowerCase() === cleanName.toLowerCase(),
+                );
+                return (
+                  <div
+                    key={`${entry.pincode}_${entry.officeName}`}
+                    className="py-2.5 flex items-center justify-between gap-3 text-sm"
+                  >
+                    <div>
+                      <div className="font-semibold text-[#141A16]">
+                        {cleanName} · <span className="font-mono text-xs">{entry.pincode}</span>
+                      </div>
+                      <div className="text-xs text-[#526058]">
+                        {[entry.division, entry.region, entry.circle].filter(Boolean).join(" · ")}
+                      </div>
+                    </div>
+                    {alreadyEnabled ? (
+                      <Badge tone="accent">Serviceable</Badge>
+                    ) : (
+                      <Button
+                        size="sm"
+                        loading={enablingKey === key}
+                        onClick={() => void enableVillageFromDirectory(entry)}
+                      >
+                        Enable
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+              {directoryMatches.length === 0 && (
+                <p className="py-6 text-center text-xs text-[#526058]">No matching postal entries found.</p>
+              )}
+            </div>
+          ) : (
+            <div className="divide-y divide-[#E2E6E1] max-h-[360px] overflow-y-auto">
+              {directoryDistrictMatches.map((entry) => {
+                const key = `dist_${entry.circle.toLowerCase()}_${entry.division.toLowerCase()}`;
+                const alreadyEnabled = districts.some(
+                  (d) => String(d.name || "").trim().toLowerCase() === entry.division.toLowerCase(),
+                );
+                return (
+                  <div key={key} className="py-2.5 flex items-center justify-between gap-3 text-sm">
+                    <div>
+                      <div className="font-semibold text-[#141A16]">{entry.division}</div>
+                      <div className="text-xs text-[#526058]">
+                        {[entry.region, entry.circle].filter(Boolean).join(" · ")}
+                      </div>
+                    </div>
+                    {alreadyEnabled ? (
+                      <Badge tone="accent">Serviceable</Badge>
+                    ) : (
+                      <Button
+                        size="sm"
+                        loading={enablingKey === key}
+                        onClick={() => void enableDistrictFromDirectory(entry)}
+                      >
+                        Enable
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+              {directoryDistrictMatches.length === 0 && (
+                <p className="py-6 text-center text-xs text-[#526058]">No matching districts found.</p>
+              )}
+            </div>
+          )}
+        </div>
+      </Modal>
     </WorkspaceLayout>
   );
 }
@@ -716,16 +1951,17 @@ export function SupportUsersPage() {
   const [villageFilter, setVillageFilter] = useState("");
   const [clientFilter, setClientFilter] = useState("");
   const [busyUid, setBusyUid] = useState<string | null>(null);
-  const [createRole, setCreateRole] = useState<"supplier" | "vehicle" | "merchant" | null>(null);
+  const [createRole, setCreateRole] = useState<"supplier" | "vehicle" | "merchant" | "buyer" | null>(null);
   const [suppliers, setSuppliers] = useState<Array<Record<string, any>>>([]);
   const [accountName, setAccountName] = useState("");
   const [accountPhone, setAccountPhone] = useState("");
   const [supGstin, setSupGstin] = useState("");
-  const [supHub, setSupHub] = useState("Ongole Central Hub");
+  const [supHub, setSupHub] = useState("");
   const [accountVehicle, setAccountVehicle] = useState("");
   const [accountShopDetails, setAccountShopDetails] = useState("");
-  const [accountVillageId, setAccountVillageId] = useState("vil_ongole_01");
+  const [accountVillageId, setAccountVillageId] = useState("");
   const [accountSupplierId, setAccountSupplierId] = useState("");
+  const [accountInitialStatus, setAccountInitialStatus] = useState<"approved" | "pending">("approved");
   const [creatingAccount, setCreatingAccount] = useState(false);
   const [editPartner, setEditPartner] = useState<{
     uid: string;
@@ -735,6 +1971,13 @@ export function SupportUsersPage() {
     vehicleNumber: string;
     shopDetails: string;
     villageId: string;
+    companyName: string;
+    gstNumber: string;
+    email: string;
+    vehicleCount: string;
+    regionServed: string;
+    productCategoriesText: string;
+    selectedPlanId: string;
     before: Record<string, unknown>;
   } | null>(null);
   const [savingPartner, setSavingPartner] = useState(false);
@@ -829,31 +2072,93 @@ export function SupportUsersPage() {
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
   }, [villages, users]);
 
+  async function handleApproveUser(u: Record<string, any>) {
+    const uid = String(u.user_id || "");
+    if (!uid) return;
+    setBusyUid(uid);
+    try {
+      await rustApi.approveUser(uid, { reason: "Approved by Support Ops" });
+      await recordSupportAudit({
+        action: "APPROVE_USER",
+        subjectId: uid,
+        targetRole: String(u.role || "supplier"),
+        before: { status: u.status },
+        after: { status: "approved" },
+        details: `Approved pending account (${u.display_name || uid})`,
+      });
+      push(`Approved ${u.display_name || uid}.`, "success");
+      await loadUsers();
+    } catch (err) {
+      push(formatAppError(err, "Approve account").message, "error");
+    } finally {
+      setBusyUid(null);
+    }
+  }
+
+  async function handleRejectUser(u: Record<string, any>) {
+    const uid = String(u.user_id || "");
+    if (!uid) return;
+    const reason = window.prompt("Enter mandatory rejection reason:", "")?.trim();
+    if (!reason) {
+      push("Rejection reason is required.", "error");
+      return;
+    }
+    setBusyUid(uid);
+    try {
+      await rustApi.rejectUser(uid, { reason });
+      await recordSupportAudit({
+        action: "REJECT_USER",
+        subjectId: uid,
+        targetRole: String(u.role || "supplier"),
+        before: { status: u.status },
+        after: { status: "rejected", rejectionReason: reason },
+        details: `${reason} (${u.display_name || uid})`,
+      });
+      push(`Rejected ${u.display_name || uid}.`, "info");
+      await loadUsers();
+    } catch (err) {
+      push(formatAppError(err, "Reject account").message, "error");
+    } finally {
+      setBusyUid(null);
+    }
+  }
+
   async function toggleSuspension(u: Record<string, any>) {
     const uid = String(u.user_id || "");
     if (!uid) return;
     setBusyUid(uid);
     try {
       if (u.status === "suspended") {
-        await rustApi.restoreUser(uid);
+        const reason = window.prompt("Enter reason for restoring this account:", "Restored by Support Ops")?.trim();
+        if (!reason) {
+          setBusyUid(null);
+          return;
+        }
+        await rustApi.restoreUser(uid, { reason });
         await recordSupportAudit({
           action: "RESTORE_USER",
           subjectId: uid,
           targetRole: String(u.role || "buyer"),
           before: { status: u.status },
           after: { status: "approved" },
-          details: `Restored user ${u.display_name || uid}`,
+          details: `${reason} (${u.display_name || uid})`,
         });
         push(`Restored user ${u.display_name || uid}.`, "success");
       } else {
-        await rustApi.suspendUser(uid, { reason: "Suspended by Support Ops" });
+        const reason = window.prompt("Enter mandatory suspension reason:", "Suspended by Support Ops")?.trim();
+        if (!reason) {
+          push("Suspension reason is required.", "error");
+          setBusyUid(null);
+          return;
+        }
+        await rustApi.suspendUser(uid, { reason });
         await recordSupportAudit({
           action: "SUSPEND_USER",
           subjectId: uid,
           targetRole: String(u.role || "buyer"),
           before: { status: u.status },
           after: { status: "suspended" },
-          details: `Suspended user ${u.display_name || uid}`,
+          details: `${reason} (${u.display_name || uid})`,
         });
         push(`Suspended user ${u.display_name || uid}.`, "info");
       }
@@ -868,7 +2173,6 @@ export function SupportUsersPage() {
   function openUserAccount(userRow: Record<string, any>) {
     const uid = String(userRow.user_id || "");
     const uRole = String(userRow.role || "buyer");
-    if (uRole === "support" || (profile?.id && uid === profile.id)) return;
 
     void recordSupportAudit({
       action: "OPEN_USER_ACCOUNT",
@@ -878,7 +2182,7 @@ export function SupportUsersPage() {
     });
 
     if (uRole === "supplier") {
-      const supplierId = String(userRow.supplier_id || uid);
+      const supplierId = String(userRow.supplierId || userRow.supplier_id || uid);
       localStorage.setItem("lc_support_supplier_context", supplierId);
       setActiveAccount(null);
       setActiveSupplier({ supplierId, user: userRow });
@@ -888,7 +2192,12 @@ export function SupportUsersPage() {
 
     setActiveSupplier(null);
     setActiveAccount(userRow);
-    push(`Opened ${uRole} account (${userRow.display_name || uid}).`, "info");
+    push(
+      uRole === "support"
+        ? `Viewing Support account (${userRow.display_name || uid}) in read-only mode.`
+        : `Opened ${uRole} account (${userRow.display_name || uid}).`,
+      "info",
+    );
   }
 
   function closeSupplierWorkspace() {
@@ -923,26 +2232,27 @@ export function SupportUsersPage() {
         const sRes = await rustApi.listSuppliers().catch(() => null);
         if (sRes && Array.isArray(sRes.suppliers)) setSuppliers(sRes.suppliers);
       } else {
-        if (!accountSupplierId) {
+        if (createRole !== "buyer" && !accountSupplierId) {
           push("Please select an associated supplier.", "error");
           setCreatingAccount(false);
           return;
         }
         const res = await rustApi.createUser({
           role: createRole,
+          status: accountInitialStatus,
           name: accountName.trim(),
           phone: accountPhone.trim(),
-          villageId: createRole === "merchant" ? accountVillageId || "vil_ongole_01" : undefined,
-          supplierId: accountSupplierId,
+          villageId: createRole === "merchant" || createRole === "buyer" ? accountVillageId || "vil_ongole_01" : undefined,
+          supplierId: createRole === "buyer" ? undefined : accountSupplierId,
           vehicleNumber: createRole === "vehicle" ? accountVehicle.trim() || undefined : undefined,
           shopDetails: createRole === "merchant" ? accountShopDetails.trim() || undefined : undefined,
         });
-        const label = createRole === "vehicle" ? "driver" : "merchant";
+        const label = createRole === "vehicle" ? "driver" : createRole;
         await recordSupportAudit({
           action: "CREATE_ACCOUNT",
           subjectId: res.userId,
           targetRole: createRole,
-          after: { role: createRole, name: accountName.trim(), supplierId: accountSupplierId, villageId: accountVillageId },
+          after: { role: createRole, name: accountName.trim(), supplierId: createRole === "buyer" ? undefined : accountSupplierId, villageId: accountVillageId },
           details: `Created ${label} account (${res.userId})`,
         });
         push(`Created ${label} account (${res.userId}) with Firebase Auth & UserProfiles.`, "success");
@@ -981,6 +2291,26 @@ export function SupportUsersPage() {
         patchBody.supplierId = editPartner.supplierId;
         patchBody.shopDetails = editPartner.shopDetails.trim();
         patchBody.villageId = editPartner.villageId || "vil_ongole_01";
+      } else if (editPartner.role === "supplier") {
+        patchBody.villageId = editPartner.villageId || "vil_ongole_01";
+        patchBody.companyName = editPartner.companyName.trim() || editPartner.name.trim();
+        patchBody.gstNumber = editPartner.gstNumber.trim();
+        patchBody.email = editPartner.email.trim();
+        if (editPartner.vehicleCount.trim() !== "") {
+          const parsedCount = Number(editPartner.vehicleCount);
+          if (!Number.isInteger(parsedCount) || parsedCount < 0) {
+            push("Vehicle count must be a non-negative integer.", "error");
+            setSavingPartner(false);
+            return;
+          }
+          patchBody.vehicleCount = parsedCount;
+        }
+        patchBody.regionServed = editPartner.regionServed.trim();
+        patchBody.productCategories = editPartner.productCategoriesText
+          .split(",")
+          .map((c) => c.trim())
+          .filter(Boolean);
+        patchBody.selectedPlanId = editPartner.selectedPlanId.trim();
       } else {
         patchBody.villageId = editPartner.villageId || "vil_ongole_01";
       }
@@ -1052,12 +2382,26 @@ export function SupportUsersPage() {
               vehicleNumber: String(activeAccount.vehicle_number || ""),
               shopDetails: String(activeAccount.shop_details || ""),
               villageId: String(activeAccount.village_id || "vil_ongole_01"),
+              companyName: String(activeAccount.companyName || activeAccount.company_name || activeAccount.display_name || ""),
+              gstNumber: String(activeAccount.gstNumber || activeAccount.gstin || ""),
+              email: String(activeAccount.email || ""),
+              vehicleCount: activeAccount.vehicleCount !== undefined && activeAccount.vehicleCount !== null ? String(activeAccount.vehicleCount) : "",
+              regionServed: String(activeAccount.regionServed || activeAccount.region_served || ""),
+              productCategoriesText: Array.isArray(activeAccount.productCategories) ? activeAccount.productCategories.join(", ") : "",
+              selectedPlanId: String(activeAccount.selectedPlanId || activeAccount.selected_plan_id || ""),
               before: {
                 displayName: activeAccount.display_name,
                 supplierId: activeAccount.supplier_id,
                 vehicleNumber: activeAccount.vehicle_number,
                 shopDetails: activeAccount.shop_details,
                 villageId: activeAccount.village_id,
+                companyName: activeAccount.companyName || activeAccount.company_name,
+                gstNumber: activeAccount.gstNumber || activeAccount.gstin,
+                email: activeAccount.email,
+                vehicleCount: activeAccount.vehicleCount,
+                regionServed: activeAccount.regionServed || activeAccount.region_served,
+                productCategories: activeAccount.productCategories,
+                selectedPlanId: activeAccount.selectedPlanId || activeAccount.selected_plan_id,
               },
             });
           }}
@@ -1073,14 +2417,18 @@ export function SupportUsersPage() {
                   ? "Create Supplier Account"
                   : createRole === "vehicle"
                     ? "Create Driver Account"
-                    : "Create Merchant Account"}
+                    : createRole === "buyer"
+                      ? "Create Buyer Account"
+                      : "Create Merchant Account"}
               </h2>
               <p className="text-xs text-[#526058]">
                 {createRole === "supplier"
                   ? "Provisions a Firebase Auth user, UserProfiles (role: supplier), UserPii, and Suppliers record."
                   : createRole === "vehicle"
-                    ? "Provisions a Firebase Auth user, UserProfiles (role: vehicle), and UserPii for Android driver access."
-                    : "Provisions a Firebase Auth user, UserProfiles (role: merchant), and UserPii for PUDO shop access."}
+                    ? "Provisions a Firebase Auth user, UserProfiles (role: vehicle), and UserPii for driver access."
+                    : createRole === "buyer"
+                      ? "Provisions a Firebase Auth user and UserProfiles (role: buyer) for retail ordering."
+                      : "Provisions a Firebase Auth user, UserProfiles (role: merchant), and UserPii for PUDO shop access."}
               </p>
             </div>
             <div className="flex gap-1.5">
@@ -1089,6 +2437,7 @@ export function SupportUsersPage() {
                   ["supplier", "Supplier"],
                   ["vehicle", "Driver"],
                   ["merchant", "Merchant"],
+                  ["buyer", "Buyer"],
                 ] as const
               ).map(([r, label]) => (
                 <button
@@ -1165,20 +2514,22 @@ export function SupportUsersPage() {
                     placeholder="Main Bazar, Maddipadu"
                   />
                 )}
-                <Select
-                  label="Associated Supplier"
-                  value={accountSupplierId}
-                  onChange={(e) => setAccountSupplierId(e.target.value)}
-                  required
-                >
-                  <option value="">Select a supplier...</option>
-                  {suppliers.map((s) => (
-                    <option key={String(s.supplier_id)} value={String(s.supplier_id)}>
-                      {String(s.name || s.supplier_id)} ({String(s.supplier_id)})
-                    </option>
-                  ))}
-                </Select>
-                {createRole === "merchant" && (
+                {createRole !== "buyer" && (
+                  <Select
+                    label="Associated Supplier"
+                    value={accountSupplierId}
+                    onChange={(e) => setAccountSupplierId(e.target.value)}
+                    required
+                  >
+                    <option value="">Select a supplier...</option>
+                    {suppliers.map((s) => (
+                      <option key={String(s.supplier_id)} value={String(s.supplier_id)}>
+                        {String(s.name || s.supplier_id)} ({String(s.supplier_id)})
+                      </option>
+                    ))}
+                  </Select>
+                )}
+                {(createRole === "merchant" || createRole === "buyer") && (
                   <Select
                     label="Village"
                     value={accountVillageId}
@@ -1195,19 +2546,34 @@ export function SupportUsersPage() {
                     )}
                   </Select>
                 )}
+                <Select
+                  label="Initial Status"
+                  value={accountInitialStatus}
+                  onChange={(e) => setAccountInitialStatus(e.target.value as "approved" | "pending")}
+                >
+                  <option value="approved">Approved (Immediate OTP/Invite Sign-In)</option>
+                  <option value="pending">Pending Verification</option>
+                </Select>
               </>
             )}
-            <div className="md:col-span-4 flex justify-end gap-2">
-              <Button type="button" variant="secondary" onClick={() => setCreateRole(null)}>
-                Cancel
-              </Button>
-              <Button type="submit" loading={creatingAccount}>
-                {createRole === "supplier"
-                  ? "Create Supplier"
-                  : createRole === "vehicle"
-                    ? "Create Driver"
-                    : "Create Merchant"}
-              </Button>
+            <div className="md:col-span-4 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-[#526058]">
+                First sign-in uses Firebase phone OTP or invite link (no raw password set in Support UI).
+              </span>
+              <div className="flex gap-2">
+                <Button type="button" variant="secondary" onClick={() => setCreateRole(null)}>
+                  Cancel
+                </Button>
+                <Button type="submit" loading={creatingAccount}>
+                  {createRole === "supplier"
+                    ? "Create Supplier"
+                    : createRole === "vehicle"
+                      ? "Create Driver"
+                      : createRole === "buyer"
+                        ? "Create Buyer"
+                        : "Create Merchant"}
+                </Button>
+              </div>
             </div>
           </form>
         </Card>
@@ -1232,7 +2598,10 @@ export function SupportUsersPage() {
           </Select>
           <Select label="Status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
             <option value="">All Statuses</option>
+            <option value="pending">Pending Approval</option>
+            <option value="approved">Approved</option>
             <option value="active">Active</option>
+            <option value="rejected">Rejected</option>
             <option value="suspended">Suspended</option>
           </Select>
           <Select label="Village" value={villageFilter} onChange={(e) => setVillageFilter(e.target.value)}>
@@ -1252,10 +2621,23 @@ export function SupportUsersPage() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#526058]">
-          <span>
-            Showing <strong className="text-[#141A16]">{users.length}</strong>{" "}
-            {users.length === 1 ? "user" : "users"}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span>
+              Showing <strong className="text-[#141A16]">{users.length}</strong>{" "}
+              {users.length === 1 ? "user" : "users"}
+            </span>
+            <button
+              type="button"
+              onClick={() => setStatusFilter((prev) => (prev === "pending" ? "" : "pending"))}
+              className={`rounded-full px-3 py-1 text-[11px] font-bold transition border ${
+                statusFilter === "pending"
+                  ? "bg-[#FEF3C7] text-[#92400E] border-[#F59E0B]"
+                  : "bg-white text-[#526058] border-[#CBD2C9] hover:bg-[#F5F7F4]"
+              }`}
+            >
+              {statusFilter === "pending" ? "Showing Pending Queue ×" : "Pending Approval Queue"}
+            </button>
+          </div>
           {(queryText || roleFilter || statusFilter || villageFilter || clientFilter) && (
             <button
               type="button"
@@ -1283,6 +2665,8 @@ export function SupportUsersPage() {
               const roleTheme = ROLE_THEMES[uRole] || ROLE_THEMES.buyer;
               const isSelfOrSupport = uRole === "support" || (Boolean(profile?.id) && uid === profile?.id);
               const isSuspended = u.status === "suspended";
+              const isPending = u.status === "pending";
+              const isRejected = u.status === "rejected";
               return (
                 <div
                   key={uid}
@@ -1299,7 +2683,7 @@ export function SupportUsersPage() {
                       >
                         {roleTheme.shortLabel}
                       </span>
-                      <Badge tone={isSuspended ? "danger" : "accent"}>
+                      <Badge tone={isSuspended || isRejected ? "danger" : isPending ? "warning" : "accent"}>
                         {String(u.status || "active")}
                       </Badge>
                       {u.official_client && (
@@ -1311,20 +2695,40 @@ export function SupportUsersPage() {
                       {u.phone_masked && <span>{String(u.phone_masked)}</span>}
                       {u.village_id && <span>Village: {String(u.village_id)}</span>}
                       {u.vehicle_number && <span>Vehicle: {String(u.vehicle_number)}</span>}
-                      {u.gstin && <span>GSTIN: {String(u.gstin)}</span>}
+                      {(u.gstin || u.gstNumber) && <span>GSTIN: {String(u.gstNumber || u.gstin)}</span>}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    {!isSelfOrSupport && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant={isSelfOrSupport ? "secondary" : "primary"}
+                      onClick={() => openUserAccount(u)}
+                    >
+                      {isSelfOrSupport ? "View (Read-Only)" : "Open"}
+                    </Button>
+                    {!isSelfOrSupport && isPending && (
                       <>
                         <Button
                           size="sm"
                           variant="primary"
-                          onClick={() => openUserAccount(u)}
+                          loading={busyUid === uid}
+                          onClick={() => void handleApproveUser(u)}
                         >
-                          Open
+                          Approve
                         </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          loading={busyUid === uid}
+                          onClick={() => void handleRejectUser(u)}
+                        >
+                          Reject
+                        </Button>
+                      </>
+                    )}
+                    {!isSelfOrSupport && (
+                      <>
                         <Button
                           size="sm"
                           variant="secondary"
@@ -1337,26 +2741,42 @@ export function SupportUsersPage() {
                               vehicleNumber: String(u.vehicle_number || ""),
                               shopDetails: String(u.shop_details || ""),
                               villageId: String(u.village_id || "vil_ongole_01"),
+                              companyName: String(u.companyName || u.company_name || u.display_name || ""),
+                              gstNumber: String(u.gstNumber || u.gstin || ""),
+                              email: String(u.email || ""),
+                              vehicleCount: u.vehicleCount !== undefined && u.vehicleCount !== null ? String(u.vehicleCount) : "",
+                              regionServed: String(u.regionServed || u.region_served || ""),
+                              productCategoriesText: Array.isArray(u.productCategories) ? u.productCategories.join(", ") : "",
+                              selectedPlanId: String(u.selectedPlanId || u.selected_plan_id || ""),
                               before: {
                                 displayName: u.display_name,
                                 supplierId: u.supplier_id,
                                 vehicleNumber: u.vehicle_number,
                                 shopDetails: u.shop_details,
                                 villageId: u.village_id,
+                                companyName: u.companyName || u.company_name,
+                                gstNumber: u.gstNumber || u.gstin,
+                                email: u.email,
+                                vehicleCount: u.vehicleCount,
+                                regionServed: u.regionServed || u.region_served,
+                                productCategories: u.productCategories,
+                                selectedPlanId: u.selectedPlanId || u.selected_plan_id,
                               },
                             })
                           }
                         >
                           Edit
                         </Button>
-                        <Button
-                          size="sm"
-                          variant={isSuspended ? "secondary" : "danger"}
-                          loading={busyUid === uid}
-                          onClick={() => void toggleSuspension(u)}
-                        >
-                          {isSuspended ? "Restore" : "Suspend"}
-                        </Button>
+                        {!isPending && (
+                          <Button
+                            size="sm"
+                            variant={isSuspended ? "secondary" : "danger"}
+                            loading={busyUid === uid}
+                            onClick={() => void toggleSuspension(u)}
+                          >
+                            {isSuspended ? "Restore" : "Suspend"}
+                          </Button>
+                        )}
                       </>
                     )}
                   </div>
@@ -1420,6 +2840,60 @@ export function SupportUsersPage() {
                     onChange={(e) => setEditPartner({ ...editPartner, shopDetails: e.target.value })}
                     placeholder="Main Bazar, Maddipadu"
                   />
+                )}
+                {editPartner.role === "supplier" && (
+                  <div className="rounded-[10px] border border-[#E2E6E1] bg-[#F5F9FC] p-3 space-y-3">
+                    <div className="text-xs font-bold text-[#141A16]">Supplier Onboarding Profile</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <Input
+                        label="Company Name"
+                        value={editPartner.companyName}
+                        onChange={(e) => setEditPartner({ ...editPartner, companyName: e.target.value })}
+                        placeholder="Prakasam Agro Hub"
+                      />
+                      <Input
+                        label="GST Number"
+                        value={editPartner.gstNumber}
+                        onChange={(e) => setEditPartner({ ...editPartner, gstNumber: e.target.value })}
+                        placeholder="37AAACP4821M1Z5"
+                      />
+                      <Input
+                        label="Email"
+                        type="email"
+                        value={editPartner.email}
+                        onChange={(e) => setEditPartner({ ...editPartner, email: e.target.value })}
+                        placeholder="ops@supplier.com"
+                      />
+                      <Input
+                        label="Vehicle Count"
+                        type="number"
+                        min={0}
+                        value={editPartner.vehicleCount}
+                        onChange={(e) => setEditPartner({ ...editPartner, vehicleCount: e.target.value })}
+                        placeholder="0"
+                      />
+                      <Input
+                        label="Region Served"
+                        value={editPartner.regionServed}
+                        onChange={(e) => setEditPartner({ ...editPartner, regionServed: e.target.value })}
+                        placeholder="Prakasam District"
+                      />
+                      <Input
+                        label="Selected Plan ID"
+                        value={editPartner.selectedPlanId}
+                        onChange={(e) => setEditPartner({ ...editPartner, selectedPlanId: e.target.value })}
+                        placeholder="plan_growth"
+                      />
+                      <div className="sm:col-span-2">
+                        <Input
+                          label="Product Categories (comma-separated)"
+                          value={editPartner.productCategoriesText}
+                          onChange={(e) => setEditPartner({ ...editPartner, productCategoriesText: e.target.value })}
+                          placeholder="Dairy, Staples, Vegetables"
+                        />
+                      </div>
+                    </div>
+                  </div>
                 )}
                 <Select
                   label="Village"
@@ -1501,9 +2975,13 @@ function SupportUserAccountPanel({
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <Button size="sm" onClick={onEdit}>
-            Edit Account
-          </Button>
+          {uRole !== "support" ? (
+            <Button size="sm" onClick={onEdit}>
+              Edit Account
+            </Button>
+          ) : (
+            <Badge tone="info">Read-Only (Support)</Badge>
+          )}
           <Button size="sm" variant="secondary" onClick={onClose}>
             Back to Users
           </Button>
@@ -1542,278 +3020,24 @@ function SupportSupplierPanel({
   supplierUser: Record<string, any>;
   onClose: () => void;
 }) {
-  const { push } = useToast();
-  const [tab, setTab] = useState<"overview" | "inventory" | "pamphlets" | "gigs" | "routes" | "partners">("overview");
-  const [gigs, setGigs] = useState<Array<Record<string, any>>>([]);
-  const [routes, setRoutes] = useState<Array<Record<string, any>>>([]);
-  const [products, setProducts] = useState<Array<Record<string, any>>>([]);
-  const [pamphlets, setPamphlets] = useState<Array<Record<string, any>>>([]);
-  const [drivers, setDrivers] = useState<Array<Record<string, any>>>([]);
-  const [merchants, setMerchants] = useState<Array<Record<string, any>>>([]);
-  const [report, setReport] = useState<Record<string, number>>({});
-  const [loading, setLoading] = useState(true);
-
-  // Inventory form
-  const [skuName, setSkuName] = useState("");
-  const [skuPrice, setSkuPrice] = useState("1200");
-  const [skuQty, setSkuQty] = useState("40");
-  const [skuUnit, setSkuUnit] = useState("25 kg bag");
-  const [editSku, setEditSku] = useState<{ skuId: string; name: string; unit: string; price: string; qty: string } | null>(null);
-
-  // Pamphlet builder form
-  const [pamTitle, setPamTitle] = useState("");
-  const [pamContent, setPamContent] = useState("");
-  const [pamGigId, setPamGigId] = useState("");
-  const [pamSelectedQty, setPamSelectedQty] = useState<Record<string, number>>({});
-  const [editPamphlet, setEditPamphlet] = useState<{ id: string; title: string; content: string; gigId: string; selectedQty: Record<string, number> } | null>(null);
-
-  // Route & Gig forms
-  const [routeName, setRouteName] = useState("");
-  const [routeOrigin, setRouteOrigin] = useState("Ongole Hub");
-  const [routeDest, setRouteDest] = useState("");
-  const [routeKm, setRouteKm] = useState("35");
-  const [editRoute, setEditRoute] = useState<{ id: string; name: string; origin: string; dest: string; km: string } | null>(null);
-  const [gigRouteId, setGigRouteId] = useState("rte_nh16_loop");
-  const [gigVehicle, setGigVehicle] = useState("AP 27 Z 4821");
-  const [gigDriverId, setGigDriverId] = useState("");
-  const [editGig, setEditGig] = useState<{ id: string; routeId: string; vehicle: string; driverId: string } | null>(null);
-
-  // Partner form
-  const [partnerRole, setPartnerRole] = useState<"vehicle" | "merchant">("vehicle");
-  const [partnerName, setPartnerName] = useState("");
-  const [partnerPhone, setPartnerPhone] = useState("");
-  const [partnerExtra, setPartnerExtra] = useState("");
-
-  const loadSupplierData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [gRes, rRes, pRes, pamRes, ptRes, fRes] = await Promise.all([
-        rustApi.listGigs(),
-        rustApi.listRoutes(),
-        rustApi.listProducts({ supplierId }),
-        rustApi.listPamphlets({ supplierId }),
-        rustApi.listSupplierPartners(supplierId),
-        rustApi.getFinancialReport(),
-      ]);
-      setGigs((gRes.gigs || []) as Array<Record<string, any>>);
-      setRoutes((rRes.routes || []) as Array<Record<string, any>>);
-      setProducts((pRes.products || []) as Array<Record<string, any>>);
-      setPamphlets((pamRes.pamphlets || []) as Array<Record<string, any>>);
-      setDrivers((ptRes.drivers || []) as Array<Record<string, any>>);
-      setMerchants((ptRes.merchants || []) as Array<Record<string, any>>);
-      setReport(fRes.summary || {});
-      if ((rRes.routes || []).length > 0 && !gigRouteId) {
-        setGigRouteId(String((rRes.routes as Array<Record<string, any>>)[0]?.id || "rte_nh16_loop"));
-      }
-    } catch (err) {
-      push(formatAppError(err, "Load supplier account").message, "error");
-    } finally {
-      setLoading(false);
-    }
-  }, [supplierId, gigRouteId, push]);
+  const [tab, setTab] = useState<"overview" | "inventory" | "pamphlets" | "gigs" | "routes" | "partners" | "schedule" | "finance">("overview");
 
   useEffect(() => {
-    void loadSupplierData();
-  }, [loadSupplierData]);
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem("lc_support_supplier_context", supplierId);
+    }
+  }, [supplierId]);
 
-  async function handleAddProduct(e: FormEvent) {
-    e.preventDefault();
-    if (!skuName.trim()) return;
-    try {
-      await rustApi.createProduct({
-        name: skuName.trim(),
-        priceInr: Number(skuPrice || 1000),
-        wholesaleInr: Math.round(Number(skuPrice || 1000) * 0.92),
-        availableQty: Number(skuQty || 20),
-        unit: skuUnit.trim() || "unit",
-        supplierId,
-      });
-      setSkuName("");
-      push("Inventory SKU added.", "success");
-      await loadSupplierData();
-    } catch (err) {
-      push(formatAppError(err, "Add inventory SKU").message, "error");
-    }
-  }
-
-  async function handleSaveEditSku(e: FormEvent) {
-    e.preventDefault();
-    if (!editSku || !editSku.name.trim()) return;
-    try {
-      await rustApi.updateProduct(editSku.skuId, {
-        name: editSku.name.trim(),
-        priceInr: Number(editSku.price || 1000),
-        wholesaleInr: Math.round(Number(editSku.price || 1000) * 0.92),
-        availableQty: Number(editSku.qty || 0),
-        unit: editSku.unit.trim() || "unit",
-        supplierId,
-      });
-      setEditSku(null);
-      push("Inventory SKU updated.", "success");
-      await loadSupplierData();
-    } catch (err) {
-      push(formatAppError(err, "Update inventory SKU").message, "error");
-    }
-  }
-
-  async function handleAdjustStock(skuId: string, delta: number) {
-    try {
-      await rustApi.adjustProductStock(skuId, { mode: "delta", value: delta });
-      push(`Stock adjusted (${delta > 0 ? `+${delta}` : delta}).`, "success");
-      await loadSupplierData();
-    } catch (err) {
-      push(formatAppError(err, "Adjust stock").message, "error");
-    }
-  }
-
-  async function handleBuildPamphlet(e: FormEvent) {
-    e.preventDefault();
-    const skuAllocations = Object.entries(pamSelectedQty).map(([skuId, qty]) => ({ skuId, qty }));
-    if (!pamTitle.trim() || skuAllocations.length === 0) {
-      push("Enter a pamphlet title and select at least one inventory SKU.", "error");
-      return;
-    }
-    try {
-      await rustApi.publishPamphlet({
-        supplierId,
-        title: pamTitle.trim(),
-        content: pamContent.trim() || "Live truck inventory pamphlet",
-        gigId: pamGigId || "AP27Z4821_20261207_0630",
-        skuAllocations,
-      });
-      setPamTitle("");
-      setPamContent("");
-      setPamSelectedQty({});
-      push(`Published pamphlet with ${skuAllocations.length} inventory SKUs.`, "success");
-      await loadSupplierData();
-    } catch (err) {
-      push(formatAppError(err, "Publish pamphlet").message, "error");
-    }
-  }
-
-  async function handleSaveEditPamphlet(e: FormEvent) {
-    e.preventDefault();
-    if (!editPamphlet) return;
-    const skuAllocations = Object.entries(editPamphlet.selectedQty).map(([skuId, qty]) => ({ skuId, qty }));
-    if (!editPamphlet.title.trim() || skuAllocations.length === 0) {
-      push("Enter a pamphlet title and select at least one inventory SKU.", "error");
-      return;
-    }
-    try {
-      await rustApi.updatePamphlet(editPamphlet.id, {
-        supplierId,
-        title: editPamphlet.title.trim(),
-        content: editPamphlet.content.trim() || "Live truck inventory pamphlet",
-        gigId: editPamphlet.gigId || "AP27Z4821_20261207_0630",
-        skuAllocations,
-      });
-      setEditPamphlet(null);
-      push(`Updated pamphlet (${skuAllocations.length} inventory SKUs).`, "success");
-      await loadSupplierData();
-    } catch (err) {
-      push(formatAppError(err, "Update pamphlet").message, "error");
-    }
-  }
-
-  async function handleAddRoute(e: FormEvent) {
-    e.preventDefault();
-    if (!routeName.trim() || !routeDest.trim()) return;
-    try {
-      const id = `rte_${routeName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 20)}`;
-      await rustApi.upsertRoute(id, {
-        supplierId,
-        name: routeName.trim(),
-        origin: routeOrigin.trim() || "Ongole Hub",
-        destination: routeDest.trim(),
-        lengthKm: Number(routeKm || 30),
-        stops: [routeOrigin.trim() || "Ongole Hub", routeDest.trim()],
-      });
-      setRouteName("");
-      setRouteDest("");
-      setGigRouteId(id);
-      push("Route created.", "success");
-      await loadSupplierData();
-    } catch (err) {
-      push(formatAppError(err, "Create route").message, "error");
-    }
-  }
-
-  async function handleSaveEditRoute(e: FormEvent) {
-    e.preventDefault();
-    if (!editRoute || !editRoute.name.trim() || !editRoute.dest.trim()) return;
-    try {
-      await rustApi.upsertRoute(editRoute.id, {
-        supplierId,
-        name: editRoute.name.trim(),
-        origin: editRoute.origin.trim() || "Ongole Hub",
-        destination: editRoute.dest.trim(),
-        lengthKm: Number(editRoute.km || 30),
-        stops: [editRoute.origin.trim() || "Ongole Hub", editRoute.dest.trim()],
-      });
-      setEditRoute(null);
-      push("Route updated.", "success");
-      await loadSupplierData();
-    } catch (err) {
-      push(formatAppError(err, "Update route").message, "error");
-    }
-  }
-
-  async function handleAddGig(e: FormEvent) {
-    e.preventDefault();
-    try {
-      const selectedDriver = drivers.find((d) => String(d.user_id) === gigDriverId);
-      await rustApi.createGig({
-        routeId: gigRouteId,
-        vehicleNumber: gigVehicle.trim().toUpperCase(),
-        driverId: gigDriverId || "drv_ramesh_01",
-        driverName: selectedDriver ? String(selectedDriver.display_name) : "Assigned Driver",
-      });
-      push("Gig composed for supplier.", "success");
-      await loadSupplierData();
-    } catch (err) {
-      push(formatAppError(err, "Create gig").message, "error");
-    }
-  }
-
-  async function handleSaveEditGig(e: FormEvent) {
-    e.preventDefault();
-    if (!editGig) return;
-    try {
-      const selectedDriver = drivers.find((d) => String(d.user_id) === editGig.driverId);
-      await rustApi.updateGig(editGig.id, {
-        routeId: editGig.routeId,
-        vehicleNumber: editGig.vehicle.trim().toUpperCase(),
-        driverId: editGig.driverId || "drv_ramesh_01",
-        driverName: selectedDriver ? String(selectedDriver.display_name) : "Assigned Driver",
-      });
-      setEditGig(null);
-      push("Gig updated.", "success");
-      await loadSupplierData();
-    } catch (err) {
-      push(formatAppError(err, "Update gig").message, "error");
-    }
-  }
-
-  async function handleAddPartner(e: FormEvent) {
-    e.preventDefault();
-    if (!partnerName.trim() || !partnerPhone.trim()) return;
-    try {
-      await rustApi.createSupplierPartner(supplierId, {
-        role: partnerRole,
-        name: partnerName.trim(),
-        phone: partnerPhone.trim(),
-        vehicleNumber: partnerRole === "vehicle" ? partnerExtra.trim() || undefined : undefined,
-        shopDetails: partnerRole === "merchant" ? partnerExtra.trim() || undefined : undefined,
-      });
-      setPartnerName("");
-      setPartnerPhone("");
-      setPartnerExtra("");
-      push(`Added ${partnerRole === "vehicle" ? "driver" : "merchant"} to ${supplierId}.`, "success");
-      await loadSupplierData();
-    } catch (err) {
-      push(formatAppError(err, "Add partner").message, "error");
-    }
-  }
+  const tabs: ReadonlyArray<readonly [typeof tab, string]> = [
+    ["overview", "Overview"],
+    ["inventory", "Inventory"],
+    ["pamphlets", "Pamphlets"],
+    ["gigs", "Gigs"],
+    ["routes", "Routes"],
+    ["partners", "Drivers & Merchants"],
+    ["schedule", "Working Days"],
+    ["finance", "Finance & Credit"],
+  ];
 
   return (
     <div className="space-y-4">
@@ -1825,10 +3049,10 @@ function SupportSupplierPanel({
               <span className="font-mono text-xs text-[#526058]">{supplierId}</span>
             </div>
             <h2 className="text-lg font-bold text-[#141A16] mt-1">
-              {String(supplierUser.display_name || supplierId)}
+              {String(supplierUser.display_name || supplierUser.name || supplierId)}
             </h2>
             <p className="text-xs text-[#526058]">
-              {String(supplierUser.phone_masked || "")}
+              {String(supplierUser.phone_masked || supplierUser.phone || "")}
               {supplierUser.gstin ? ` · GSTIN ${String(supplierUser.gstin)}` : ""}
               {" · Payout mutations blocked in Support proxy mode"}
             </p>
@@ -1839,16 +3063,7 @@ function SupportSupplierPanel({
         </div>
 
         <div className="flex flex-wrap gap-2 border-t border-[#E2E6E1] pt-3">
-          {(
-            [
-              ["overview", "Overview"],
-              ["inventory", `Inventory (${products.length})`],
-              ["pamphlets", `Pamphlets (${pamphlets.length})`],
-              ["gigs", `Gigs (${gigs.length})`],
-              ["routes", `Routes (${routes.length})`],
-              ["partners", `Drivers & Merchants (${drivers.length} / ${merchants.length})`],
-            ] as const
-          ).map(([id, label]) => (
+          {tabs.map(([id, label]) => (
             <button
               key={id}
               type="button"
@@ -1865,465 +3080,412 @@ function SupportSupplierPanel({
         </div>
       </Card>
 
-      {tab === "overview" && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <StatTile label="Inventory SKUs" value={products.length} meta="Pamphlets & Stock" />
-          <StatTile label="Active Gigs" value={gigs.length} meta={`${routes.length} routes configured`} />
-          <StatTile label="Drivers / Merchants" value={`${drivers.length} / ${merchants.length}`} meta="Associated partners" />
-          <StatTile label="GMV / Escrow" value={formatMoney(report.gmvInr ?? 0)} meta={`Escrow ${formatMoney(report.escrowReserveInr ?? 0)}`} />
-        </div>
-      )}
-
-      {tab === "inventory" && (
-        <div className="space-y-4">
-          <Card className="space-y-3">
-            <h3 className="text-sm font-bold text-[#141A16]">Add Inventory SKU</h3>
-            <form onSubmit={handleAddProduct} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
-              <Input label="SKU Name" value={skuName} onChange={(e) => setSkuName(e.target.value)} placeholder="Sona Masoori 25kg" required />
-              <Input label="Unit" value={skuUnit} onChange={(e) => setSkuUnit(e.target.value)} placeholder="25 kg bag" />
-              <Input label="Price (INR)" type="number" value={skuPrice} onChange={(e) => setSkuPrice(e.target.value)} />
-              <Input label="Initial Qty" type="number" value={skuQty} onChange={(e) => setSkuQty(e.target.value)} />
-              <Button type="submit">Add SKU</Button>
-            </form>
-          </Card>
-          <Card className="divide-y divide-[#E2E6E1]">
-            {loading && products.length === 0 ? (
-              <p className="text-xs text-[#526058] py-4">Loading inventory...</p>
-            ) : products.length === 0 ? (
-              <p className="text-xs text-[#526058] py-4">No inventory SKUs yet.</p>
-            ) : (
-              products.map((p) => {
-                const skuId = String(p.sku_id || p.skuId || p.id);
-                return (
-                  <div key={skuId} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div>
-                      <div className="font-bold text-[#141A16]">{String(p.name)}</div>
-                      <div className="text-[#526058]">
-                        {formatMoney(Number(p.price_inr ?? p.priceInr ?? 0))} · {String(p.unit || "")} · Available:{" "}
-                        <strong>{String(p.available_qty ?? p.availableQty ?? 0)}</strong>
-                      </div>
-                    </div>
-                    <div className="flex gap-1.5">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() =>
-                          setEditSku({
-                            skuId,
-                            name: String(p.name || ""),
-                            unit: String(p.unit || "25 kg bag"),
-                            price: String(p.price_inr ?? p.priceInr ?? 1000),
-                            qty: String(p.available_qty ?? p.availableQty ?? 20),
-                          })
-                        }
-                      >
-                        Edit
-                      </Button>
-                      <Button size="sm" variant="secondary" onClick={() => void handleAdjustStock(skuId, 10)}>+10</Button>
-                      <Button size="sm" variant="secondary" onClick={() => void handleAdjustStock(skuId, -5)}>-5</Button>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </Card>
-        </div>
-      )}
-
-      {tab === "pamphlets" && (
-        <div className="space-y-4">
-          <Card className="space-y-3">
-            <h3 className="text-sm font-bold text-[#141A16]">Build Pamphlet from Inventory</h3>
-            <form onSubmit={handleBuildPamphlet} className="space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <Input label="Pamphlet Title" value={pamTitle} onChange={(e) => setPamTitle(e.target.value)} placeholder="Morning Staples Run" required />
-                <Input label="Description" value={pamContent} onChange={(e) => setPamContent(e.target.value)} placeholder="Fresh grains & oil" />
-                <Select label="Target Gig" value={pamGigId} onChange={(e) => setPamGigId(e.target.value)}>
-                  <option value="">Default Gig</option>
-                  {gigs.map((g) => (
-                    <option key={String(g.gig_id || g.id)} value={String(g.gig_id || g.id)}>
-                      {String(g.gig_id || g.id)}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <div className="rounded-[10px] border border-[#E2E6E1] divide-y divide-[#E2E6E1] max-h-56 overflow-y-auto">
-                {products.map((p) => {
-                  const skuId = String(p.sku_id || p.skuId || p.id);
-                  const checked = skuId in pamSelectedQty;
-                  return (
-                    <div key={skuId} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setPamSelectedQty((prev) => {
-                              const next = { ...prev };
-                              if (skuId in next) delete next[skuId];
-                              else next[skuId] = 10;
-                              return next;
-                            })
-                          }
-                          className="accent-[#007CB8]"
-                        />
-                        <span className="font-semibold text-[#141A16]">{String(p.name)}</span>
-                        <span className="text-[#526058]">(Stock: {String(p.available_qty ?? p.availableQty ?? 0)})</span>
-                      </label>
-                      {checked && (
-                        <input
-                          type="number"
-                          min={1}
-                          value={pamSelectedQty[skuId] ?? 10}
-                          onChange={(e) =>
-                            setPamSelectedQty((prev) => ({ ...prev, [skuId]: Math.max(1, Number(e.target.value || 1)) }))
-                          }
-                          className="w-20 rounded-[8px] border border-[#CBD2C9] px-2 py-1 text-xs"
-                        />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-              <Button type="submit">
-                Publish Pamphlet ({Object.keys(pamSelectedQty).length} SKUs)
-              </Button>
-            </form>
-          </Card>
-
-          <Card className="divide-y divide-[#E2E6E1]">
-            {pamphlets.length === 0 ? (
-              <p className="text-xs text-[#526058] py-4">No pamphlets published yet.</p>
-            ) : (
-              pamphlets.map((pam) => {
-                const allocs = Array.isArray(pam.skuAllocations) ? (pam.skuAllocations as Array<{ skuId: string; qty: number }>) : [];
-                return (
-                  <div key={String(pam.id)} className="py-2.5 space-y-1 text-xs">
-                    <div className="flex justify-between items-center gap-2">
-                      <strong className="text-[#141A16]">{String(pam.title)}</strong>
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => {
-                            const map: Record<string, number> = {};
-                            for (const a of allocs) map[a.skuId] = a.qty;
-                            setEditPamphlet({
-                              id: String(pam.id),
-                              title: String(pam.title || ""),
-                              content: String(pam.content || ""),
-                              gigId: String(pam.gig_id || ""),
-                              selectedQty: map,
-                            });
-                          }}
-                        >
-                          Edit
-                        </Button>
-                        <Badge tone="accent">{String(pam.status || "active")}</Badge>
-                      </div>
-                    </div>
-                    <div className="text-[#526058]">{String(pam.content || "")} · Gig {String(pam.gig_id || "")}</div>
-                    {allocs.length > 0 && (
-                      <div className="flex flex-wrap gap-1 pt-1">
-                        {allocs.map((a) => (
-                          <Badge key={a.skuId} tone="neutral">{a.skuId} × {a.qty}</Badge>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </Card>
-        </div>
-      )}
-
-      {tab === "routes" && (
-        <div className="space-y-4">
-          <Card className="space-y-3">
-            <h3 className="text-sm font-bold text-[#141A16]">Add Corridor Route</h3>
-            <form onSubmit={handleAddRoute} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
-              <Input label="Route Name" value={routeName} onChange={(e) => setRouteName(e.target.value)} placeholder="Ongole - Addanki Loop" required />
-              <Input label="Origin" value={routeOrigin} onChange={(e) => setRouteOrigin(e.target.value)} required />
-              <Input label="Destination" value={routeDest} onChange={(e) => setRouteDest(e.target.value)} placeholder="Addanki" required />
-              <Input label="Km" type="number" value={routeKm} onChange={(e) => setRouteKm(e.target.value)} />
-              <Button type="submit">Add Route</Button>
-            </form>
-          </Card>
-
-          <Card className="divide-y divide-[#E2E6E1]">
-            {routes.length === 0 ? (
-              <p className="text-xs text-[#526058] py-4">No routes configured yet.</p>
-            ) : (
-              routes.map((r) => (
-                <div key={String(r.id)} className="py-2.5 flex items-center justify-between text-xs">
-                  <div>
-                    <div className="font-bold text-[#141A16]">{String(r.name || r.id)}</div>
-                    <div className="text-[#526058]">
-                      {String(r.origin || "")} &rarr; {String(r.destination || "")} · {String(r.length_km || r.lengthKm || 0)} km
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() =>
-                        setEditRoute({
-                          id: String(r.id),
-                          name: String(r.name || ""),
-                          origin: String(r.origin || "Ongole Hub"),
-                          dest: String(r.destination || ""),
-                          km: String(r.length_km || r.lengthKm || 30),
-                        })
-                      }
-                    >
-                      Edit
-                    </Button>
-                    <Badge tone="neutral">{String(r.id)}</Badge>
-                  </div>
-                </div>
-              ))
-            )}
-          </Card>
-        </div>
-      )}
-
-      {tab === "gigs" && (
-        <div className="space-y-4">
-          <Card className="space-y-3">
-            <h3 className="text-sm font-bold text-[#141A16]">Compose Gig</h3>
-            <form onSubmit={handleAddGig} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
-              <Select label="Route" value={gigRouteId} onChange={(e) => setGigRouteId(e.target.value)}>
-                {routes.length > 0 ? (
-                  routes.map((r) => (
-                    <option key={String(r.id)} value={String(r.id)}>
-                      {String(r.name)} ({String(r.length_km)} km)
-                    </option>
-                  ))
-                ) : (
-                  <option value="rte_nh16_loop">NH-16 Loop</option>
-                )}
-              </Select>
-              <Input label="Vehicle" value={gigVehicle} onChange={(e) => setGigVehicle(e.target.value)} />
-              <Select label="Driver" value={gigDriverId} onChange={(e) => setGigDriverId(e.target.value)}>
-                <option value="">Default Driver</option>
-                {drivers.map((d) => (
-                  <option key={String(d.user_id)} value={String(d.user_id)}>
-                    {String(d.display_name || d.user_id)}
-                  </option>
-                ))}
-              </Select>
-              <Button type="submit">Create Gig</Button>
-            </form>
-          </Card>
-
-          <Card className="divide-y divide-[#E2E6E1]">
-            {gigs.length === 0 ? (
-              <p className="text-xs text-[#526058] py-4">No gigs scheduled yet.</p>
-            ) : (
-              gigs.map((g) => (
-                <div key={String(g.gig_id || g.id)} className="py-2.5 flex items-center justify-between text-xs">
-                  <div>
-                    <div className="font-bold text-[#141A16]">{String(g.gig_id || g.id)} · {String(g.vehicle_number || "")}</div>
-                    <div className="text-[#526058]">Route: {String(g.route_id || "")} · Driver: {String(g.driver_name || g.driver_id || "")}</div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() =>
-                        setEditGig({
-                          id: String(g.gig_id || g.id),
-                          routeId: String(g.route_id || "rte_nh16_loop"),
-                          vehicle: String(g.vehicle_number || ""),
-                          driverId: String(g.driver_id || ""),
-                        })
-                      }
-                    >
-                      Edit
-                    </Button>
-                    <Badge tone="neutral">{String(g.status || "scheduled")}</Badge>
-                  </div>
-                </div>
-              ))
-            )}
-          </Card>
-        </div>
-      )}
-
-      {tab === "partners" && (
-        <div className="space-y-4">
-          <Card className="space-y-3">
-            <h3 className="text-sm font-bold text-[#141A16]">Add Associated Driver or Merchant</h3>
-            <form onSubmit={handleAddPartner} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
-              <Select label="Role" value={partnerRole} onChange={(e) => setPartnerRole(e.target.value as "vehicle" | "merchant")}>
-                <option value="vehicle">Driver (Vehicle)</option>
-                <option value="merchant">Merchant</option>
-              </Select>
-              <Input label="Name" value={partnerName} onChange={(e) => setPartnerName(e.target.value)} placeholder="Ramesh Naidu" required />
-              <Input label="Mobile Number" value={partnerPhone} onChange={(e) => setPartnerPhone(e.target.value)} placeholder="+919876543210" required />
-              <Input label={partnerRole === "vehicle" ? "Vehicle Number" : "Shop Address"} value={partnerExtra} onChange={(e) => setPartnerExtra(e.target.value)} />
-              <Button type="submit">Add {partnerRole === "vehicle" ? "Driver" : "Merchant"}</Button>
-            </form>
-          </Card>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <Card className="space-y-2">
-              <h4 className="text-sm font-bold text-[#141A16]">Drivers ({drivers.length})</h4>
-              {drivers.length === 0 ? (
-                <p className="text-xs text-[#526058]">No drivers associated yet.</p>
-              ) : (
-                drivers.map((d) => (
-                  <div key={String(d.user_id)} className="py-2 border-t border-[#E2E6E1] text-xs flex justify-between">
-                    <span><strong>{String(d.display_name)}</strong> · {String(d.phone_masked || "")} · {String(d.vehicle_number || "")}</span>
-                    <Badge tone="accent">{String(d.status || "active")}</Badge>
-                  </div>
-                ))
-              )}
-            </Card>
-            <Card className="space-y-2">
-              <h4 className="text-sm font-bold text-[#141A16]">Merchants ({merchants.length})</h4>
-              {merchants.length === 0 ? (
-                <p className="text-xs text-[#526058]">No merchants associated yet.</p>
-              ) : (
-                merchants.map((m) => (
-                  <div key={String(m.user_id)} className="py-2 border-t border-[#E2E6E1] text-xs flex justify-between">
-                    <span><strong>{String(m.display_name)}</strong> · {String(m.phone_masked || "")} · {String(m.shop_details || "")}</span>
-                    <Badge tone="accent">{String(m.status || "active")}</Badge>
-                  </div>
-                ))
-              )}
-            </Card>
-          </div>
-        </div>
-      )}
-
-      <Modal open={Boolean(editSku)} title="Edit Inventory SKU" subtitle={editSku?.skuId} onClose={() => setEditSku(null)}>
-        {editSku && (
-          <form onSubmit={handleSaveEditSku} className="space-y-4">
-            <Input label="SKU Name" value={editSku.name} onChange={(e) => setEditSku({ ...editSku, name: e.target.value })} required />
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Input label="Unit" value={editSku.unit} onChange={(e) => setEditSku({ ...editSku, unit: e.target.value })} />
-              <Input label="Price (INR)" type="number" value={editSku.price} onChange={(e) => setEditSku({ ...editSku, price: e.target.value })} />
-              <Input label="Available Qty" type="number" value={editSku.qty} onChange={(e) => setEditSku({ ...editSku, qty: e.target.value })} />
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
-              <Button type="button" variant="secondary" onClick={() => setEditSku(null)}>Cancel</Button>
-              <Button type="submit">Save</Button>
-            </div>
-          </form>
-        )}
-      </Modal>
-
-      <Modal open={Boolean(editPamphlet)} title="Edit Pamphlet" subtitle={editPamphlet?.id} onClose={() => setEditPamphlet(null)}>
-        {editPamphlet && (
-          <form onSubmit={handleSaveEditPamphlet} className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Input label="Pamphlet Title" value={editPamphlet.title} onChange={(e) => setEditPamphlet({ ...editPamphlet, title: e.target.value })} required />
-              <Input label="Description" value={editPamphlet.content} onChange={(e) => setEditPamphlet({ ...editPamphlet, content: e.target.value })} />
-              <Select label="Target Gig" value={editPamphlet.gigId} onChange={(e) => setEditPamphlet({ ...editPamphlet, gigId: e.target.value })}>
-                <option value="">Default Gig</option>
-                {gigs.map((g) => (
-                  <option key={String(g.gig_id || g.id)} value={String(g.gig_id || g.id)}>
-                    {String(g.gig_id || g.id)}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div className="rounded-[10px] border border-[#E2E6E1] divide-y divide-[#E2E6E1] max-h-52 overflow-y-auto">
-              {products.map((p) => {
-                const skuId = String(p.sku_id || p.skuId || p.id);
-                const checked = skuId in editPamphlet.selectedQty;
-                return (
-                  <div key={skuId} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => {
-                          const next = { ...editPamphlet.selectedQty };
-                          if (skuId in next) delete next[skuId];
-                          else next[skuId] = 10;
-                          setEditPamphlet({ ...editPamphlet, selectedQty: next });
-                        }}
-                        className="accent-[#007CB8]"
-                      />
-                      <span className="font-semibold text-[#141A16]">{String(p.name)}</span>
-                      <span className="text-[#526058]">(Stock: {String(p.available_qty ?? p.availableQty ?? 0)})</span>
-                    </label>
-                    {checked && (
-                      <input
-                        type="number"
-                        min={1}
-                        value={editPamphlet.selectedQty[skuId] ?? 1}
-                        onChange={(e) =>
-                          setEditPamphlet({
-                            ...editPamphlet,
-                            selectedQty: { ...editPamphlet.selectedQty, [skuId]: Math.max(1, Number(e.target.value || 1)) },
-                          })
-                        }
-                        className="w-20 rounded-[8px] border border-[#CBD2C9] px-2 py-1 text-xs"
-                      />
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
-              <Button type="button" variant="secondary" onClick={() => setEditPamphlet(null)}>Cancel</Button>
-              <Button type="submit">Save</Button>
-            </div>
-          </form>
-        )}
-      </Modal>
-
-      <Modal open={Boolean(editRoute)} title="Edit Corridor Route" subtitle={editRoute?.id} onClose={() => setEditRoute(null)}>
-        {editRoute && (
-          <form onSubmit={handleSaveEditRoute} className="space-y-4">
-            <Input label="Route Name" value={editRoute.name} onChange={(e) => setEditRoute({ ...editRoute, name: e.target.value })} required />
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Input label="Origin" value={editRoute.origin} onChange={(e) => setEditRoute({ ...editRoute, origin: e.target.value })} required />
-              <Input label="Destination" value={editRoute.dest} onChange={(e) => setEditRoute({ ...editRoute, dest: e.target.value })} required />
-              <Input label="Km" type="number" value={editRoute.km} onChange={(e) => setEditRoute({ ...editRoute, km: e.target.value })} />
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
-              <Button type="button" variant="secondary" onClick={() => setEditRoute(null)}>Cancel</Button>
-              <Button type="submit">Save</Button>
-            </div>
-          </form>
-        )}
-      </Modal>
-
-      <Modal open={Boolean(editGig)} title="Edit Gig" subtitle={editGig?.id} onClose={() => setEditGig(null)}>
-        {editGig && (
-          <form onSubmit={handleSaveEditGig} className="space-y-4">
-            <Select label="Route" value={editGig.routeId} onChange={(e) => setEditGig({ ...editGig, routeId: e.target.value })}>
-              {routes.length > 0 ? (
-                routes.map((r) => (
-                  <option key={String(r.id)} value={String(r.id)}>
-                    {String(r.name)} ({String(r.length_km)} km)
-                  </option>
-                ))
-              ) : (
-                <option value="rte_nh16_loop">NH-16 Loop</option>
-              )}
-            </Select>
-            <Input label="Vehicle" value={editGig.vehicle} onChange={(e) => setEditGig({ ...editGig, vehicle: e.target.value })} required />
-            <Select label="Driver" value={editGig.driverId} onChange={(e) => setEditGig({ ...editGig, driverId: e.target.value })}>
-              <option value="">Default Driver</option>
-              {drivers.map((d) => (
-                <option key={String(d.user_id)} value={String(d.user_id)}>
-                  {String(d.display_name || d.user_id)}
-                </option>
-              ))}
-            </Select>
-            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
-              <Button type="button" variant="secondary" onClick={() => setEditGig(null)}>Cancel</Button>
-              <Button type="submit">Save</Button>
-            </div>
-          </form>
-        )}
-      </Modal>
+      {tab === "overview" && <SupplierDashboardPage embedded supplierId={supplierId} />}
+      {tab === "inventory" && <SupplierInventoryPage embedded supplierId={supplierId} />}
+      {tab === "pamphlets" && <SupplierPamphletsPage embedded supplierId={supplierId} />}
+      {tab === "gigs" && <SupplierGigsPage embedded supplierId={supplierId} />}
+      {tab === "routes" && <SupplierRoutesPage embedded supplierId={supplierId} />}
+      {tab === "partners" && <SupplierPartnersPage embedded supplierId={supplierId} />}
+      {tab === "schedule" && <SupplierSchedulePage embedded supplierId={supplierId} />}
+      {tab === "finance" && <SupplierFinancePage embedded supplierId={supplierId} />}
     </div>
+  );
+}
+
+export function SupportPlansPage() {
+  const { push } = useToast();
+  const [plans, setPlans] = useState<Array<Record<string, any>>>([]);
+  const [tariffs, setTariffs] = useState<Array<Record<string, any>>>([]);
+  const [taxProfiles, setTaxProfiles] = useState<Array<Record<string, any>>>([]);
+  const [editPlan, setEditPlan] = useState<{
+    planId: string;
+    name: string;
+    targetRole: string;
+    priceInr: string;
+    billingCycle: string;
+    reason: string;
+  } | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const loadPlans = useCallback(async () => {
+    try {
+      const [plansRes, tariffsRes, taxRes] = await Promise.all([
+        fetchCollectionWithFallback<Record<string, any>>(Col.SubscriptionPlans, [], async () => (await rustApi.getCatalog()).subscriptionPlans || [], 100),
+        fetchCollectionWithFallback<Record<string, any>>(Col.PlanTariffs, [], async () => (await rustApi.getCatalog()).planTariffs || [], 100),
+        fetchCollectionWithFallback<Record<string, any>>(Col.TaxProfiles, [], async () => (await rustApi.getCatalog()).taxProfiles || [], 100),
+      ]);
+      setPlans(plansRes);
+      setTariffs(tariffsRes);
+      setTaxProfiles(taxRes);
+    } catch {
+      // safe fallback
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPlans();
+  }, [loadPlans]);
+
+  async function handleSavePlan(e: FormEvent) {
+    e.preventDefault();
+    if (!editPlan || !editPlan.name.trim()) return;
+    setSaving(true);
+    try {
+      await supportApi.upsertSubscriptionPlan(editPlan.planId, {
+        name: editPlan.name.trim(),
+        targetRole: editPlan.targetRole,
+        priceInr: Number(editPlan.priceInr) || 0,
+        billingCycle: editPlan.billingCycle,
+        reason: editPlan.reason.trim() || "Support plan update",
+      });
+      setEditPlan(null);
+      await loadPlans();
+      push("Updated subscription plan.", "success");
+    } catch (err) {
+      push(formatAppError(err, "Update plan").message, "error");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <WorkspaceLayout title="Subscription Plans & Tax Profiles" roleLabel="Support Ops" navItems={SUPPORT_NAV}>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <Card className="lg:col-span-7 space-y-3">
+          <h2 className="text-base font-bold text-[#141A16]">Subscription Plans (UC-23)</h2>
+          <div className="divide-y divide-[#E2E6E1]">
+            {plans.map((p) => {
+              const pid = String(p.id || p.planId || "");
+              const monthlyTariff = tariffs.find(
+                (t) => (t.planId === pid || t.plan_id === pid) && (t.billingCycle === "monthly" || t.billing_cycle === "monthly"),
+              );
+              const price = Number(p.monthly_price ?? p.priceInr ?? monthlyTariff?.price ?? monthlyTariff?.amount ?? 0);
+              return (
+                <div key={pid} className="py-3 flex items-start justify-between gap-3 text-sm">
+                  <div className="space-y-0.5">
+                    <div className="font-semibold text-[#141A16]">{String(p.name || pid)}</div>
+                    {Boolean(p.description) && (
+                      <div className="text-xs text-[#526058]">{String(p.description)}</div>
+                    )}
+                    <div className="text-xs font-medium text-[#007CB8]">
+                      {price > 0 ? `${formatMoney(price)}/month` : "See tariffs / custom"}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Badge tone="neutral">{String(p.targetRole || p.target_role || "supplier")}</Badge>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        setEditPlan({
+                          planId: pid,
+                          name: String(p.name || pid),
+                          targetRole: String(p.targetRole || p.target_role || "supplier"),
+                          priceInr: String(price),
+                          billingCycle: String(p.billingCycle || "monthly"),
+                          reason: "",
+                        })
+                      }
+                    >
+                      <PencilSimple size={14} />
+                      Edit
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+            {plans.length === 0 && (
+              <p className="py-4 text-center text-xs text-[#526058]">No subscription plans found in database.</p>
+            )}
+          </div>
+        </Card>
+
+        <Card className="lg:col-span-5 space-y-3">
+          <h2 className="text-base font-bold text-[#141A16]">Commodity GST Profiles (UC-24)</h2>
+          <div className="divide-y divide-[#E2E6E1]">
+            {taxProfiles.map((tp) => (
+              <div key={String(tp.id)} className="py-2 flex items-center justify-between text-xs">
+                <span>{String(tp.category)} (HSN {String(tp.hsn_prefix || tp.hsnPrefix || "")})</span>
+                <Badge tone="info">
+                  {String(tp.gst_rate ?? tp.gstRate ?? 0)}% GST ({String(tp.cgst_rate ?? tp.cgstRate ?? 0)}% + {String(tp.sgst_rate ?? tp.sgstRate ?? 0)}%)
+                </Badge>
+              </div>
+            ))}
+            {taxProfiles.length === 0 && (
+              <p className="py-4 text-center text-xs text-[#526058]">No tax profiles loaded.</p>
+            )}
+          </div>
+        </Card>
+      </div>
+
+      <Modal open={Boolean(editPlan)} title="Edit Subscription Plan" subtitle={editPlan?.planId} onClose={() => setEditPlan(null)}>
+        {editPlan && (
+          <form onSubmit={handleSavePlan} className="space-y-3">
+            <Input label="Plan Name" value={editPlan.name} onChange={(e) => setEditPlan({ ...editPlan, name: e.target.value })} required />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input label="Price (₹)" type="number" value={editPlan.priceInr} onChange={(e) => setEditPlan({ ...editPlan, priceInr: e.target.value })} required />
+              <Select label="Billing Cycle" value={editPlan.billingCycle} onChange={(e) => setEditPlan({ ...editPlan, billingCycle: e.target.value })}>
+                <option value="monthly">monthly</option>
+                <option value="quarterly">quarterly</option>
+                <option value="annual">annual</option>
+              </Select>
+            </div>
+            <Input label="Audit Reason" value={editPlan.reason} onChange={(e) => setEditPlan({ ...editPlan, reason: e.target.value })} placeholder="Tariff adjustment" required />
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
+              <Button type="button" variant="secondary" onClick={() => setEditPlan(null)}>Cancel</Button>
+              <Button type="submit" loading={saving}>Save Plan</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+    </WorkspaceLayout>
+  );
+}
+
+export function SupportCategoriesPage() {
+  const { push } = useToast();
+  const [productCategories, setProductCategories] = useState<
+    Array<{ categoryId: string; name: string; defaultGstRate: number; active: boolean }>
+  >([]);
+  const [catName, setCatName] = useState("");
+  const [catGst, setCatGst] = useState("0");
+  const [catReason, setCatReason] = useState("");
+  const [savingCat, setSavingCat] = useState(false);
+
+  const [productUnits, setProductUnits] = useState<
+    Array<{
+      unitId: string;
+      label: string;
+      symbol: string;
+      unitType: "weight" | "volume" | "length";
+      conversionToBase: number;
+      weightKg: number;
+      active: boolean;
+    }>
+  >([]);
+  const [unitType, setUnitType] = useState<"weight" | "volume" | "length">("weight");
+  const [unitLabel, setUnitLabel] = useState("");
+  const [unitSymbol, setUnitSymbol] = useState("");
+  const [unitConversion, setUnitConversion] = useState("1");
+  const [unitReason, setUnitReason] = useState("");
+  const [savingUnit, setSavingUnit] = useState(false);
+
+  const loadProductCategories = useCallback(async () => {
+    try {
+      const res = await supportApi.listProductCategories();
+      if (res.categories) setProductCategories(res.categories);
+    } catch {
+      // safe fallback
+    }
+  }, []);
+
+  const loadProductUnits = useCallback(async () => {
+    try {
+      const res = await supportApi.listProductUnits();
+      if (res.units) setProductUnits(res.units);
+    } catch {
+      // safe fallback
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadProductCategories();
+    void loadProductUnits();
+  }, [loadProductCategories, loadProductUnits]);
+
+  async function handleSaveCategory(e: FormEvent) {
+    e.preventDefault();
+    if (!catName.trim()) return;
+    setSavingCat(true);
+    try {
+      const slug = catName
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_|_$/g, "");
+      const categoryId = `cat_${slug || Date.now()}`;
+      await supportApi.upsertProductCategory(categoryId, {
+        name: catName.trim(),
+        defaultGstRate: Number(catGst) || 0,
+        active: true,
+        reason: catReason.trim() || "Support added inventory category",
+      });
+      setCatName("");
+      setCatReason("");
+      await loadProductCategories();
+      push("Saved warehouse inventory category.", "success");
+    } catch (err) {
+      push(formatAppError(err, "Save product category").message, "error");
+    } finally {
+      setSavingCat(false);
+    }
+  }
+
+  async function toggleCategoryActive(cat: { categoryId: string; name: string; defaultGstRate: number; active: boolean }) {
+    try {
+      await supportApi.upsertProductCategory(cat.categoryId, {
+        name: cat.name,
+        defaultGstRate: cat.defaultGstRate,
+        active: !cat.active,
+        reason: `Support toggled category ${cat.name} to ${!cat.active ? "active" : "inactive"}`,
+      });
+      await loadProductCategories();
+      push(`Category "${cat.name}" is now ${!cat.active ? "active" : "inactive"}.`, "info");
+    } catch (err) {
+      push(formatAppError(err, "Toggle category").message, "error");
+    }
+  }
+
+  async function handleSaveUnit(e: FormEvent) {
+    e.preventDefault();
+    if (!unitLabel.trim() || !unitSymbol.trim()) return;
+    const conv = Number(unitConversion);
+    if (!Number.isFinite(conv) || conv <= 0) {
+      push("Conversion factor must be greater than 0.", "error");
+      return;
+    }
+    setSavingUnit(true);
+    try {
+      const slug = unitSymbol
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_|_$/g, "");
+      const unitId = `unit_${slug || Date.now()}`;
+      await supportApi.upsertProductUnit(unitId, {
+        label: unitLabel.trim(),
+        symbol: unitSymbol.trim(),
+        unitType,
+        conversionToBase: conv,
+        active: true,
+        reason: unitReason.trim() || "Support added measurement unit",
+      });
+      setUnitLabel("");
+      setUnitSymbol("");
+      setUnitReason("");
+      await loadProductUnits();
+      push("Saved warehouse inventory unit.", "success");
+    } catch (err) {
+      push(formatAppError(err, "Save product unit").message, "error");
+    } finally {
+      setSavingUnit(false);
+    }
+  }
+
+  async function toggleUnitActive(unit: {
+    unitId: string;
+    label: string;
+    symbol: string;
+    unitType: "weight" | "volume" | "length";
+    conversionToBase: number;
+    active: boolean;
+  }) {
+    try {
+      await supportApi.upsertProductUnit(unit.unitId, {
+        label: unit.label,
+        symbol: unit.symbol || unit.label,
+        unitType: unit.unitType || "weight",
+        conversionToBase: unit.conversionToBase || 1,
+        active: !unit.active,
+        reason: `Support toggled unit ${unit.label} to ${!unit.active ? "active" : "inactive"}`,
+      });
+      await loadProductUnits();
+      push(`Unit "${unit.label}" is now ${!unit.active ? "active" : "inactive"}.`, "info");
+    } catch (err) {
+      push(formatAppError(err, "Toggle unit").message, "error");
+    }
+  }
+
+  return (
+    <WorkspaceLayout title="Warehouse Inventory Categories & Units" roleLabel="Support Ops" navItems={SUPPORT_NAV}>
+      <div className="space-y-4">
+        <Card className="space-y-4">
+          <div>
+            <h2 className="text-base font-bold text-[#141A16]">Warehouse Inventory Categories</h2>
+            <p className="text-xs text-[#526058]">
+              Support-controlled product categories selectable by suppliers in Add SKU to Warehouse Inventory.
+            </p>
+          </div>
+          <form onSubmit={handleSaveCategory} className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+            <Input label="Category Name" value={catName} onChange={(e) => setCatName(e.target.value)} placeholder="e.g. Agri Inputs" required />
+            <Input label="Default GST (%)" type="number" value={catGst} onChange={(e) => setCatGst(e.target.value)} />
+            <Input label="Reason" value={catReason} onChange={(e) => setCatReason(e.target.value)} placeholder="Catalog expansion" />
+            <Button type="submit" loading={savingCat}>Save Category</Button>
+          </form>
+          <div className="divide-y divide-[#E2E6E1]">
+            {productCategories.map((cat) => (
+              <div key={cat.categoryId} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                <div>
+                  <div className="font-semibold text-[#141A16]">{cat.name}</div>
+                  <div className="text-[#526058]">{cat.categoryId} · GST {cat.defaultGstRate}%</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge tone={cat.active ? "accent" : "neutral"}>{cat.active ? "Active" : "Inactive"}</Badge>
+                  <Button size="sm" variant="secondary" onClick={() => void toggleCategoryActive(cat)}>
+                    {cat.active ? "Disable" : "Enable"}
+                  </Button>
+                </div>
+              </div>
+            ))}
+            {productCategories.length === 0 && (
+              <p className="py-3 text-center text-xs text-[#526058]">No categories loaded from config-service.</p>
+            )}
+          </div>
+        </Card>
+
+        <Card className="space-y-4">
+          <div>
+            <h2 className="text-base font-bold text-[#141A16]">Warehouse Inventory Units</h2>
+            <p className="text-xs text-[#526058]">
+              Support-controlled measurement units for Weight (g, kg, qtl), Volume (mL, L, gal), and Length/Dimensions (mm, cm, in, m, ft).
+            </p>
+          </div>
+          <form onSubmit={handleSaveUnit} className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
+            <Select label="Measurement Type" value={unitType} onChange={(e) => setUnitType(e.target.value as "weight" | "volume" | "length")}>
+              <option value="weight">Weight (base: kg)</option>
+              <option value="volume">Volume (base: L)</option>
+              <option value="length">Length / Dimensions (base: cm)</option>
+            </Select>
+            <Input label="Unit Label" value={unitLabel} onChange={(e) => setUnitLabel(e.target.value)} placeholder="e.g. Kilograms (kg)" required />
+            <Input label="Symbol" value={unitSymbol} onChange={(e) => setUnitSymbol(e.target.value)} placeholder="e.g. kg, mL, cm" required />
+            <Input
+              label={unitType === "weight" ? "Factor to kg" : unitType === "volume" ? "Factor to L" : "Factor to cm"}
+              type="number"
+              step="0.0001"
+              min="0.0001"
+              value={unitConversion}
+              onChange={(e) => setUnitConversion(e.target.value)}
+              required
+            />
+            <Input label="Reason" value={unitReason} onChange={(e) => setUnitReason(e.target.value)} placeholder="Measurement unit" />
+            <Button type="submit" loading={savingUnit}>Save Unit</Button>
+          </form>
+          <div className="divide-y divide-[#E2E6E1]">
+            {productUnits.map((unit) => (
+              <div key={unit.unitId} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                <div>
+                  <div className="font-semibold text-[#141A16]">
+                    {unit.label} <span className="font-mono text-[#526058]">({unit.symbol})</span>
+                  </div>
+                  <div className="text-[#526058]">
+                    {unit.unitType.toUpperCase()} · {unit.unitId} · 1 {unit.symbol} = {unit.conversionToBase}{" "}
+                    {unit.unitType === "weight" ? "kg" : unit.unitType === "volume" ? "L" : "cm"}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge tone={unit.active ? "accent" : "neutral"}>{unit.active ? "Active" : "Inactive"}</Badge>
+                  <Button size="sm" variant="secondary" onClick={() => void toggleUnitActive(unit)}>
+                    {unit.active ? "Disable" : "Enable"}
+                  </Button>
+                </div>
+              </div>
+            ))}
+            {productUnits.length === 0 && (
+              <p className="py-3 text-center text-xs text-[#526058]">No units loaded from config-service.</p>
+            )}
+          </div>
+        </Card>
+      </div>
+    </WorkspaceLayout>
   );
 }

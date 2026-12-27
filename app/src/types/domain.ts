@@ -1,7 +1,7 @@
 /** Domain types used by the PWA. Shapes follow constitution/Logikchain_Data_Structures.md. */
 
 export type UserRole = "buyer" | "merchant" | "vehicle" | "supplier" | "support";
-export type UserStatus = "approved" | "unauthorized" | "suspended";
+export type UserStatus = "pending" | "approved" | "unauthorized" | "suspended" | "rejected";
 export type ConfigRecordStatus = "active" | "inactive";
 export type PaymentMode = "online" | "cash_on_pickup";
 export type MerchantOrderPaymentMode = "credit" | "online" | "cash_on_delivery";
@@ -27,9 +27,17 @@ export interface UserProfile {
   role: UserRole;
   status: UserStatus;
   name?: string;
+  firstName?: string;
+  lastName?: string;
   photoUrl?: string;
   phone?: string;
   email?: string;
+  companyName?: string;
+  gstNumber?: string;
+  vehicleCount?: number;
+  regionServed?: string;
+  productCategories?: string[];
+  selectedPlanId?: string;
   createdAt?: string;
   updatedAt?: string;
   address?: string;
@@ -226,10 +234,17 @@ export interface Gig {
   assignedAt: string;
   routeLengthKm: number;
   driverAcknowledgedAt?: string;
-  status: "created" | "started" | "completed" | "suspended";
+  driverId?: string;
+  vehicleNumber?: string;
+  scheduledStartAt?: string;
+  wholesaleOrderCutoffAt?: string;
+  scheduledAt?: string;
+  status: "draft" | "scheduled" | "running" | "completed" | "suspended";
   currentVillageIndex: number;
   currentVillageStatus: "arriving" | "reached" | "left" | "none";
   suspensionReason?: string;
+  supportHoldLocked?: boolean;
+  completedAt?: string;
 }
 
 export interface OrderItem {
@@ -420,5 +435,54 @@ export interface StorageUploadProgress {
   bytesTransferred: number;
   totalBytes: number;
   progressPercentage: number;
+}
+
+/** Client-side draft cart stored per Pamphlet in `lc_buyer_carts_by_pamphlet` (`006-buyer-portal/data-model.md`). */
+export interface BuyerCart {
+  villageId: string;
+  merchantId: string;
+  merchantName: string;
+  gigId: string;
+  pamphletId: string;
+  items: Record<string, number>;
+}
+
+export type BuyerOrderFulfillmentMode = "merchant_pickup";
+export type BuyerOrderPaymentStatus = "paid" | "unpaid" | "refund_pending" | "refunded";
+export type BuyerOrderStatus = "placed" | "in_transit" | "ready_for_pickup" | "completed" | "cancelled";
+export type BuyerOrderGigStatus = "scheduled" | "loading" | "running" | "suspended" | "completed";
+export type BuyerOrderCancelledBy = "buyer" | "system_expiry" | "support";
+
+/** Retail BuyerOrder shape (`006-buyer-portal/data-model.md`). */
+export interface BuyerOrder {
+  orderId: string;
+  buyerId: string;
+  merchantId: string;
+  merchantName: string;
+  villageId: string;
+  supplierId: string;
+  gigId: string;
+  pamphletId: string;
+  fulfillmentMode: BuyerOrderFulfillmentMode;
+  paymentMode: PaymentMode;
+  paymentStatus: BuyerOrderPaymentStatus;
+  status: BuyerOrderStatus;
+  gigStatus?: BuyerOrderGigStatus;
+  handoverOtp: string;
+  items: Array<{ skuId: string; name: string; qty: number; unitPrice: number; hsnCode?: string; gstRate?: number }>;
+  subTotal: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  totalAmount: number;
+  invoiceNumber: string;
+  creditNoteNumber?: string;
+  reconciliationRequired: boolean;
+  cancellationReason?: string;
+  cancelledBy?: BuyerOrderCancelledBy;
+  arrivedAtShopAt?: string;
+  pickedUpAt?: string;
+  pickupExpiryAt?: string;
+  returnEligibleUntil?: string;
+  idempotencyKey: string;
 }
 

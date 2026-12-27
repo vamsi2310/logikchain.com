@@ -185,6 +185,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/internal/sync-inbound", post(handle_inbound_sync))
         
         .route("/v1/cash/collect", post(handle_collect_cash))
+        .route("/v1/merchant/retail-orders/:order_id/collect-cash", post(handle_collect_retail_cash))
         .route("/cash/collect", post(handle_collect_cash))
     
         .layer(CorsLayer::permissive())
@@ -197,4 +198,65 @@ async fn main() -> anyhow::Result<()> {
     axum::serve(listener, app).await?;
 
     Ok(())
+}
+
+async fn handle_collect_retail_cash(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(order_id): axum::extract::Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let caller_uid = headers.get("x-user-uid").and_then(|h| h.to_str().ok()).unwrap_or("").trim().to_string();
+    let collected_amount = payload.get("collectedAmount").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    if collected_amount <= 0.0 {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "collectedAmount must be positive." } })));
+    }
+    let conn = match state.pool.get() {
+        Ok(c) => c,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))),
+    };
+    let now = Utc::now().to_rfc3339();
+    let ledger_id = format!("msl_{}", Uuid::new_v4().simple());
+    let _ = insert_outbox_event(
+        &conn,
+        &OutboxEvent {
+            id: Uuid::new_v4().to_string(),
+            service: state.service_name.clone(),
+            aggregate_type: "MerchantSettlementLedger".to_string(),
+            aggregate_id: ledger_id.clone(),
+            operation: "CREATE".to_string(),
+            payload: json!({
+                "id": ledger_id,
+                "merchantId": caller_uid,
+                "orderId": order_id,
+                "entryType": "retail_cash_collected",
+                "amount": collected_amount,
+                "recordedBy": caller_uid,
+                "createdAt": now,
+            }),
+            firestore_collection: "MerchantSettlementLedger".to_string(),
+            created_at: Utc::now(),
+            synced_at: None,
+        },
+    );
+    let _ = insert_outbox_event(
+        &conn,
+        &OutboxEvent {
+            id: Uuid::new_v4().to_string(),
+            service: state.service_name.clone(),
+            aggregate_type: "Order".to_string(),
+            aggregate_id: order_id.clone(),
+            operation: "UPDATE".to_string(),
+            payload: json!({
+                "id": order_id,
+                "paymentStatus": "paid",
+                "cashCollectedAt": now,
+                "cashCollectedBy": caller_uid,
+            }),
+            firestore_collection: "Orders".to_string(),
+            created_at: Utc::now(),
+            synced_at: None,
+        },
+    );
+    (StatusCode::OK, Json(json!({ "success": true, "order": { "id": order_id, "paymentStatus": "paid", "cashCollectedAt": now }, "ledgerId": ledger_id })))
 }

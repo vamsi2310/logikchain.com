@@ -1,7 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
+import { where } from "firebase/firestore";
 import {
-  Bell,
   List,
   X,
   WifiSlash,
@@ -12,18 +12,18 @@ import {
   WarningCircle,
   Info,
   PhoneCall,
-  SpeakerHigh,
-  SpeakerSlash,
+  CaretDown,
 } from "@phosphor-icons/react";
-import { useSession } from "@/state/session";
+import { roleHome, useSession } from "@/state/session";
 import { useOnline } from "@/state/offline";
 import { useToast } from "@/state/toast";
 import { useI18n, LOCALES, type Locale } from "@/state/locale";
 import { subscribePwa, type PwaUpdate } from "@/pwa";
+import { queryDocuments } from "@/data/firestore";
+import { Col } from "@/data/collections";
+import { rustApi } from "@/api/microservices";
 import type { UserRole } from "@/types/domain";
 import { ROLE_THEMES } from "@/ui/roleTheme";
-import { VILLAGES } from "@/data/domainData";
-import { isVoiceEnabled, setVoiceEnabled, speakCue } from "@/utils/voice";
 import { Badge, Button } from "./primitives";
 
 export interface NavItem {
@@ -158,10 +158,11 @@ function PwaBanner() {
 }
 
 const PUBLIC_NAV: NavItem[] = [
-  { to: "/how-it-works", label: "How It Works" },
-  { to: "/merchants", label: "Village Shops" },
+  { to: "/#how-it-works", label: "How It Works" },
+  { to: "/#plans", label: "Plans" },
   { to: "/suppliers", label: "Suppliers" },
-  { to: "/drivers", label: "Truck Drivers" },
+  { to: "/merchants", label: "Merchants" },
+  { to: "/drivers", label: "Drivers" },
 ];
 
 export function PublicLayout({
@@ -173,10 +174,18 @@ export function PublicLayout({
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const { user } = useSession();
+  const { user, role } = useSession();
   const { online } = useOnline();
   const { locale, setLocale, t } = useI18n();
+  const loc = useLocation();
   const offline = !online;
+
+  const isNavItemActive = (to: string, routerActive: boolean) => {
+    if (to.startsWith("/#")) {
+      return loc.pathname === "/" && loc.hash === to.slice(1);
+    }
+    return routerActive;
+  };
 
   useEffect(() => {
     if (title) document.title = `${title} — Logikchain`;
@@ -196,7 +205,7 @@ export function PublicLayout({
                 to={item.to}
                 className={({ isActive }) =>
                   `rounded-[10px] px-3.5 py-2 text-sm font-semibold whitespace-nowrap transition-colors ${
-                    isActive
+                    isNavItemActive(item.to, isActive)
                       ? "bg-[#EBF6FC] text-[#007CB8]"
                       : "text-[#475569] hover:bg-[#EDF2F7] hover:text-[#10182C]"
                   }`
@@ -227,7 +236,7 @@ export function PublicLayout({
               aria-label={t("language")}
               value={locale}
               onChange={(e) => setLocale(e.target.value as Locale)}
-              className="min-h-[42px] rounded-[10px] border border-[#CBD2C9] bg-white px-2.5 text-xs font-semibold text-[#141A16]"
+              className="min-h-[44px] rounded-[10px] border border-[#CBD2C9] bg-white px-2.5 text-xs font-semibold text-[#141A16]"
             >
               {LOCALES.map((l) => (
                 <option key={l.id} value={l.id}>
@@ -235,7 +244,14 @@ export function PublicLayout({
                 </option>
               ))}
             </select>
-            {!user && (
+            {user && role ? (
+              <Link
+                to={roleHome(role)}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-[10px] bg-[#007CB8] px-4 text-sm font-semibold text-white whitespace-nowrap transition-colors hover:bg-[#006396] active:scale-[0.98]"
+              >
+                Workspace
+              </Link>
+            ) : (
               <Link
                 to="/login"
                 className="inline-flex min-h-[44px] items-center justify-center rounded-[10px] bg-[#007CB8] px-4 text-sm font-semibold text-white whitespace-nowrap transition-colors hover:bg-[#006396] active:scale-[0.98]"
@@ -264,7 +280,7 @@ export function PublicLayout({
                 onClick={() => setMobileOpen(false)}
                 className={({ isActive }) =>
                   `block rounded-[10px] px-3.5 py-3 text-sm font-semibold ${
-                    isActive ? "bg-[#EBF6FC] text-[#007CB8]" : "text-[#475569] hover:bg-[#EDF2F7]"
+                    isNavItemActive(item.to, isActive) ? "bg-[#EBF6FC] text-[#007CB8]" : "text-[#475569] hover:bg-[#EDF2F7]"
                   }`
                 }
               >
@@ -360,7 +376,82 @@ export function WorkspaceLayout({
   const offline = !online;
   const loc = useLocation();
   const [helpOpen, setHelpOpen] = useState(false);
-  const [voiceOn, setVoiceOn] = useState<boolean>(() => isVoiceEnabled());
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const firstName =
+    profile?.firstName?.trim() ||
+    profile?.name?.trim().split(/\s+/)[0] ||
+    "Account";
+  const fullName =
+    [profile?.firstName, profile?.lastName].filter(Boolean).join(" ").trim() ||
+    profile?.name ||
+    "Account";
+  const avatarInitial = firstName.charAt(0).toUpperCase() || "A";
+
+  useEffect(() => {
+    setMenuOpen(false);
+    setMoreOpen(false);
+  }, [loc.pathname]);
+
+  useEffect(() => {
+    function handleOutsideClick(e: MouseEvent) {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+    function handleEscape(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setMenuOpen(false);
+        setMoreOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadUnreadCount() {
+      if (!profile?.id) {
+        if (!cancelled) setUnreadCount(0);
+        return;
+      }
+      try {
+        const fsRes = await queryDocuments<Record<string, unknown>>(
+          Col.Notifications,
+          [where("userId", "==", profile.id)],
+          50,
+        ).catch(() => ({ rows: [] as Record<string, unknown>[] }));
+        if (fsRes.rows.length > 0) {
+          const count = fsRes.rows.filter((n) => !n.is_read && !n.read).length;
+          if (!cancelled) setUnreadCount(count);
+          return;
+        }
+        const nRes = await rustApi.listNotifications().catch(() => ({ notifications: [], unreadCount: 0 }));
+        const count =
+          typeof nRes.unreadCount === "number"
+            ? nRes.unreadCount
+            : (nRes.notifications || []).filter((n) => !n.is_read && !n.read).length;
+        if (!cancelled) setUnreadCount(count);
+      } catch {
+        if (!cancelled) setUnreadCount(0);
+      }
+    }
+    void loadUnreadCount();
+    const onRefresh = () => void loadUnreadCount();
+    window.addEventListener("lc:notifications-updated", onRefresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("lc:notifications-updated", onRefresh);
+    };
+  }, [profile?.id, loc.pathname]);
 
   const inferredRole: UserRole = role || "buyer";
   const theme = ROLE_THEMES[inferredRole];
@@ -372,16 +463,15 @@ export function WorkspaceLayout({
     document.title = `${title} — ${roleLabel} | Logikchain`;
   }, [title, roleLabel]);
 
-  function handleVoiceToggle() {
-    const next = !voiceOn;
-    setVoiceOn(next);
-    setVoiceEnabled(next);
-    if (next) {
-      speakCue(`${title}. ${theme.voiceCue[locale]}`, locale, true);
-    }
-  }
-
+  const hasMoreItems = navItems.length > 4;
   const mobileTabs = navItems.slice(0, 4);
+  const mobileOverflowItems = hasMoreItems ? navItems.slice(4) : [];
+  const isOverflowActive = mobileOverflowItems.some((item) =>
+    item.end
+      ? loc.pathname === item.to
+      : loc.pathname === item.to || loc.pathname.startsWith(`${item.to}/`),
+  );
+  const activeMobileColor = theme.accentHex === "#FC700C" ? "#C85000" : theme.accentHex;
 
   const roleAccentVars: Record<UserRole, { accent: string; hover: string }> = {
     buyer: { accent: "#007CB8", hover: "#006396" },
@@ -409,23 +499,9 @@ export function WorkspaceLayout({
             <BrandMark to={navItems[0]?.to ?? "/"} />
             {profile?.villageId && (
               <span className="hidden xl:inline-block truncate text-xs font-medium text-[#526058]">
-                {VILLAGES.find((v) => v.id === profile.villageId)?.name ?? profile.villageId}
+                {profile.villageId}
               </span>
             )}
-          </div>
-
-          {/* Current Role Badge (no manual role switching) */}
-          <div className="flex items-center gap-1.5">
-            <div
-              className={`inline-flex min-h-[40px] items-center gap-2 rounded-full border pl-1.5 pr-3 text-xs sm:text-sm font-bold shadow-xs ${theme.pillClass}`}
-            >
-              <img
-                src={theme.image}
-                alt={theme.modeLabel}
-                className="h-7 w-7 rounded-full object-cover border border-white/80 bg-white"
-              />
-              <span className="max-w-[130px] sm:max-w-none truncate">{theme.modeLabel}</span>
-            </div>
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -438,15 +514,6 @@ export function WorkspaceLayout({
             {proxySupplier && roleLabel === "Support Ops" && (
               <Badge tone="info">Proxy: {proxySupplier}</Badge>
             )}
-            <button
-              type="button"
-              onClick={handleVoiceToggle}
-              aria-label={voiceOn ? "Voice guide on — tap to mute or hear screen" : "Turn voice guide on"}
-              title={voiceOn ? "Voice guide active" : "Turn voice guide on"}
-              className="hidden sm:flex min-h-[42px] min-w-[42px] items-center justify-center rounded-[10px] border border-[#CBD2C9] bg-white text-[#10182C] hover:bg-[#F5F9FC]"
-            >
-              {voiceOn ? <SpeakerHigh size={18} /> : <SpeakerSlash size={18} className="text-[#526058]" />}
-            </button>
             <button
               type="button"
               onClick={() => setHelpOpen(true)}
@@ -469,31 +536,82 @@ export function WorkspaceLayout({
               ))}
             </select>
             {actions}
-            <Link
-              to="/alerts"
-              aria-label="Notifications"
-              className="flex min-h-[42px] min-w-[42px] items-center justify-center rounded-[10px] border border-[#CBD2C9] bg-white text-[#526058] hover:text-[#141A16]"
-            >
-              <Bell size={18} />
-            </Link>
-            <Link
-              to="/profile"
-              aria-label="Account profile"
-              className="flex min-h-[42px] items-center gap-2 rounded-[10px] border border-[#CBD2C9] bg-white px-2.5 text-xs font-semibold text-[#141A16] hover:bg-[#F7F8F6]"
-            >
-              <UserCircle size={18} className="text-[#10182C]" />
-              <span className="hidden sm:inline max-w-[100px] truncate">
-                {profile?.name || "Account"}
-              </span>
-            </Link>
-            <button
-              type="button"
-              onClick={() => void logout()}
-              aria-label="Sign out"
-              className="hidden sm:flex min-h-[42px] min-w-[42px] items-center justify-center rounded-[10px] border border-[#CBD2C9] bg-white text-[#526058] hover:text-[#B91C1C]"
-            >
-              <SignOut size={18} />
-            </button>
+            <div ref={menuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setMenuOpen((v) => !v)}
+                aria-expanded={menuOpen}
+                aria-haspopup="menu"
+                aria-label={`${firstName} profile and notifications${unreadCount > 0 ? `, ${unreadCount} unread` : ""}`}
+                className={`inline-flex min-h-[40px] items-center gap-2 rounded-full border pl-1.5 pr-2.5 text-xs sm:text-sm font-bold shadow-xs transition-opacity hover:opacity-95 ${theme.pillClass}`}
+              >
+                {profile?.photoUrl ? (
+                  <img
+                    src={profile.photoUrl}
+                    alt={firstName}
+                    className="h-7 w-7 rounded-full object-cover border border-white/80 bg-white shrink-0"
+                  />
+                ) : (
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/80 bg-white/20 text-xs font-bold text-white">
+                    {avatarInitial}
+                  </span>
+                )}
+                <span className="max-w-[96px] sm:max-w-[130px] truncate">{firstName}</span>
+                {unreadCount > 0 && (
+                  <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#DC2626] px-1.5 text-[11px] font-bold leading-none text-white ring-2 ring-white">
+                    {unreadCount > 99 ? "99+" : unreadCount}
+                  </span>
+                )}
+                <CaretDown size={14} weight="bold" className={`shrink-0 transition-transform ${menuOpen ? "rotate-180" : ""}`} />
+              </button>
+
+              {menuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Account and notifications"
+                  className="absolute right-0 mt-2 w-60 rounded-[12px] border border-[#E2E6E1] bg-white py-1.5 shadow-lg z-50 text-[#141A16]"
+                >
+                  <div className="px-3.5 py-2 border-b border-[#E2E6E1]">
+                    <div className="text-sm font-bold truncate">{fullName}</div>
+                    <div className="text-[11px] font-medium text-[#526058] truncate">{theme.modeLabel}</div>
+                  </div>
+                  <Link
+                    to="/alerts"
+                    role="menuitem"
+                    onClick={() => setMenuOpen(false)}
+                    className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm font-medium text-[#141A16] hover:bg-[#F7F8F6]"
+                  >
+                    <span>Notifications &amp; Chat</span>
+                    {unreadCount > 0 && (
+                      <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#DC2626] px-1.5 text-[11px] font-bold leading-none text-white">
+                        {unreadCount > 99 ? "99+" : unreadCount}
+                      </span>
+                    )}
+                  </Link>
+                  <Link
+                    to="/profile"
+                    role="menuitem"
+                    onClick={() => setMenuOpen(false)}
+                    className="flex items-center gap-2 px-3.5 py-2.5 text-sm font-medium text-[#141A16] hover:bg-[#F7F8F6]"
+                  >
+                    <UserCircle size={16} className="text-[#526058]" />
+                    <span>Profile &amp; Settings</span>
+                  </Link>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void logout();
+                    }}
+                    className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-sm font-medium text-[#B91C1C] hover:bg-[#FEF2F2] border-t border-[#E2E6E1] mt-1"
+                  >
+                    <SignOut size={16} />
+                    <span>Sign out</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </header>
@@ -555,18 +673,7 @@ export function WorkspaceLayout({
         <main className="flex-1 min-w-0 px-4 py-6 pb-24 md:px-6 lg:px-8 md:pb-8">
           <div className="mx-auto max-w-6xl space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <h1 className="text-2xl font-bold tracking-tight text-[#141A16]">{title}</h1>
-                <button
-                  type="button"
-                  onClick={() => speakCue(`${title}. ${theme.voiceCue[locale]}`, locale, true)}
-                  aria-label="Read screen title aloud"
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-[#CBD2C9] bg-white px-2.5 text-xs font-semibold text-[#10182C] hover:bg-[#EBF6FC]"
-                >
-                  <SpeakerHigh size={14} />
-                  Listen
-                </button>
-              </div>
+              <h1 className="text-2xl font-bold tracking-tight text-[#141A16]">{title}</h1>
               <button
                 type="button"
                 onClick={() => setHelpOpen(true)}
@@ -586,7 +693,7 @@ export function WorkspaceLayout({
         aria-label="Mobile navigation"
         className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-[#E2E6E1] bg-white pb-[var(--safe-bottom)]"
       >
-        <div className="grid grid-cols-4 h-16">
+        <div className={`grid h-16 ${hasMoreItems ? "grid-cols-5" : "grid-cols-4"}`}>
           {mobileTabs.map((item) => {
             const active = item.end
               ? loc.pathname === item.to
@@ -595,18 +702,128 @@ export function WorkspaceLayout({
               <Link
                 key={item.to}
                 to={item.to}
-                  style={active ? { color: theme.accentHex === "#FC700C" ? "#C85000" : theme.accentHex } : undefined}
+                style={active ? { color: activeMobileColor } : undefined}
                 className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold ${
                   active ? "" : "text-[#475569]"
                 }`}
               >
                 {item.icon}
-                <span className="truncate max-w-[72px]">{item.label}</span>
+                <span className="truncate max-w-[68px]">{item.label}</span>
               </Link>
             );
           })}
+          {hasMoreItems && (
+            <button
+              type="button"
+              onClick={() => setMoreOpen((v) => !v)}
+              aria-expanded={moreOpen}
+              aria-haspopup="dialog"
+              aria-label="More navigation options"
+              style={moreOpen || isOverflowActive ? { color: activeMobileColor } : undefined}
+              className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold ${
+                moreOpen || isOverflowActive ? "" : "text-[#475569]"
+              }`}
+            >
+              {moreOpen ? <X size={18} /> : <List size={18} />}
+              <span>More</span>
+            </button>
+          )}
         </div>
       </nav>
+
+      {/* Mobile "More" slide-up navigation sheet */}
+      {hasMoreItems && moreOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 flex items-end bg-black/45"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMoreOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="More navigation"
+            className="w-full max-h-[80dvh] overflow-y-auto rounded-t-[20px] border-t border-[#E2E6E1] bg-white p-4 pb-[calc(1rem+var(--safe-bottom))] shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-[#E2E6E1] pb-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <img src={theme.image} alt="" className="h-9 w-9 rounded-[8px] object-cover shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-[#141A16] truncate">{roleLabel} Menu</div>
+                  <div className="text-[11px] text-[#526058] truncate">{theme.modeLabel}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMoreOpen(false)}
+                aria-label="Close menu"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border border-[#E2E6E1] text-[#526058] hover:text-[#141A16]"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {mobileOverflowItems.map((item) => {
+                const active = item.end
+                  ? loc.pathname === item.to
+                  : loc.pathname === item.to || loc.pathname.startsWith(`${item.to}/`);
+                return (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    onClick={() => setMoreOpen(false)}
+                    className={`flex min-h-[48px] items-center gap-2.5 rounded-[12px] border px-3 py-2.5 text-sm font-semibold transition-colors ${
+                      active
+                        ? theme.tintBadgeClass
+                        : "border-[#E2E6E1] bg-[#F7F8F6] text-[#141A16] hover:bg-[#F0F2EF]"
+                    }`}
+                  >
+                    <span className="shrink-0">{item.icon}</span>
+                    <span className="truncate">{item.label}</span>
+                  </Link>
+                );
+              })}
+            </div>
+
+            <div className="border-t border-[#E2E6E1] pt-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="mobile-locale-select" className="text-xs font-semibold text-[#526058]">
+                  {t("language")}
+                </label>
+                <select
+                  id="mobile-locale-select"
+                  value={locale}
+                  onChange={(e) => setLocale(e.target.value as Locale)}
+                  className="min-h-[40px] rounded-[8px] border border-[#CBD2C9] bg-white px-2.5 text-xs font-medium text-[#141A16]"
+                >
+                  {LOCALES.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.endonym}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <Link
+                  to="/status"
+                  onClick={() => setMoreOpen(false)}
+                  className="flex min-h-[42px] items-center justify-center rounded-[10px] border border-[#E2E6E1] bg-white px-3 text-xs font-semibold text-[#526058] hover:bg-[#F7F8F6]"
+                >
+                  System Status
+                </Link>
+                <Link
+                  to="/help"
+                  onClick={() => setMoreOpen(false)}
+                  className="flex min-h-[42px] items-center justify-center rounded-[10px] border border-[#E2E6E1] bg-white px-3 text-xs font-semibold text-[#526058] hover:bg-[#F7F8F6]"
+                >
+                  Help &amp; Support
+                </Link>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <HelplineModal open={helpOpen} onClose={() => setHelpOpen(false)} />
       <ToastViewport />

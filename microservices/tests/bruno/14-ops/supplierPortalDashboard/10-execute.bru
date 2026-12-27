@@ -1,0 +1,38 @@
+meta {
+  name: getSupplierDashboard
+  type: http
+  seq: 20
+  tags: [
+    ops
+    supplier
+    supplier-portal
+  ]
+}
+
+get {
+  url: {{baseUrl}}/v1/suppliers/{{seedSupplierId}}/dashboard
+  body: none
+  auth: inherit
+}
+
+headers {
+  Content-Type: application/json
+  X-Correlation-Id: {{correlationId}}
+}
+
+assert {
+  res.status: in [200, 401, 403]
+}
+
+tests {
+  test("status is valid HTTP code", function () {
+    expect([200, 401, 403]).to.include(res.getStatus());
+  });
+  test("returns activeSubscription and summary on 200", function () {
+    if (res.getStatus() === 200) {
+      const body = res.getBody();
+      expect(body).to.have.property("activeSubscription");
+      expect(body).to.have.property("summary");
+    }
+  });
+}

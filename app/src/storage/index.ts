@@ -186,7 +186,7 @@ export async function uploadProductImage(
   });
 
   const sanitized = sanitizeFileName(file.name);
-  const path = `products/${supplierId}/${productId}/${Date.now()}-${sanitized}`;
+  const path = `products/${supplierId}/inventory/${productId}/${Date.now()}-${sanitized}`;
   return uploadFileToPath(path, file, onProgress);
 }
 

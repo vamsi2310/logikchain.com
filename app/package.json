@@ -29,6 +29,7 @@
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",
+    "@vis.gl/react-google-maps": "^1.10.2",
     "caniuse-lite": "^1.0.30001810",
     "es-abstract": "^1.24.2",
     "firebase": "^11.10.0",

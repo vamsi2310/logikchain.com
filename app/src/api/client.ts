@@ -65,10 +65,22 @@ async function authHeaders(): Promise<Record<string, string>> {
   return headers;
 }
 
+export function newIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `idem_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export async function apiRequest<T>(opts: RequestOptions): Promise<T> {
   const url = `${apiRoot()}${withQuery(opts.path, opts.query)}`;
   const headers = await authHeaders();
-  if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
+  const idempotencyKey =
+    opts.idempotencyKey ?? (opts.method !== "GET" ? newIdempotencyKey() : undefined);
+  if (idempotencyKey) {
+    headers["Idempotency-Key"] = idempotencyKey;
+    headers["X-Idempotency-Key"] = idempotencyKey;
+  }
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? 8000);
@@ -115,10 +127,10 @@ export const api = {
     apiRequest<T>({ method: "GET", path, query }),
   post: <T>(path: string, body?: Record<string, unknown>, extra?: Partial<RequestOptions>) =>
     apiRequest<T>({ method: "POST", path, body, ...extra }),
-  patch: <T>(path: string, body?: Record<string, unknown>) =>
-    apiRequest<T>({ method: "PATCH", path, body }),
-  put: <T>(path: string, body?: Record<string, unknown>) =>
-    apiRequest<T>({ method: "PUT", path, body }),
-  delete: <T>(path: string, body?: Record<string, unknown>) =>
-    apiRequest<T>({ method: "DELETE", path, body }),
+  patch: <T>(path: string, body?: Record<string, unknown>, extra?: Partial<RequestOptions>) =>
+    apiRequest<T>({ method: "PATCH", path, body, ...extra }),
+  put: <T>(path: string, body?: Record<string, unknown>, extra?: Partial<RequestOptions>) =>
+    apiRequest<T>({ method: "PUT", path, body, ...extra }),
+  delete: <T>(path: string, body?: Record<string, unknown>, extra?: Partial<RequestOptions>) =>
+    apiRequest<T>({ method: "DELETE", path, body, ...extra }),
 };

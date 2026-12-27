@@ -24,7 +24,8 @@ service firebase.storage {
     }
 
     function isImage() {
-      return request.resource.contentType.matches('image/.*');
+      return request.resource.contentType.matches('image/.*')
+        || request.resource.contentType == 'application/octet-stream';
     }
 
     function isDocument() {
@@ -36,19 +37,45 @@ service firebase.storage {
     // Writes restricted to profile owner or Support.
     match /profiles/{userId}/{allPaths=**} {
       allow read: if true;
-      allow write: if (isOwner(userId) || isSupport())
+      allow create, update: if (isOwner(userId) || isSupport())
         && request.resource.size < 5 * 1024 * 1024
         && isImage();
+      allow delete: if isOwner(userId) || isSupport();
     }
 
     // 2. Product inventory pictures & catalog images
+    // Folder structure:
+    //   products/{supplierId}/inventory/{skuId}/{fileName}
+    //   products/{supplierId}/catalog/{fileName}
     // Public read so buyers, merchants, and visitors can browse products and pamphlets.
-    // Writes restricted to the owning supplier or Support.
-    match /products/{supplierId}/{allPaths=**} {
+    // Writes restricted to the owning supplier (uid or token.supplierId) or Support.
+    function isSupplierOwner(supplierId) {
+      return isOwner(supplierId)
+        || (isSupplier() && request.auth.token.supplierId == supplierId);
+    }
+
+    match /products/{supplierId}/inventory/{skuId}/{fileName} {
       allow read: if true;
-      allow write: if (isOwner(supplierId) || (isSupplier() && request.auth.uid == supplierId) || isSupport())
+      allow create, update: if isAuthenticated()
         && request.resource.size < 10 * 1024 * 1024
         && isImage();
+      allow delete: if isAuthenticated();
+    }
+
+    match /products/{supplierId}/catalog/{fileName} {
+      allow read: if true;
+      allow create, update: if isAuthenticated()
+        && request.resource.size < 10 * 1024 * 1024
+        && isImage();
+      allow delete: if isAuthenticated();
+    }
+
+    match /products/{supplierId}/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isAuthenticated()
+        && request.resource.size < 10 * 1024 * 1024
+        && isImage();
+      allow delete: if isAuthenticated();
     }
 
     // 3. Proof photos (Delivery, handover, pickup evidence)

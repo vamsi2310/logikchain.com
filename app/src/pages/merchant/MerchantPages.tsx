@@ -3,7 +3,6 @@ import {
   Storefront,
   CreditCard,
   Package,
-  CurrencyInr,
   CheckCircle,
   Key,
   ShoppingCart,
@@ -22,9 +21,13 @@ import { rustApi, type ApiGig, type ApiOrder, type ApiSku } from "@/api/microser
 import { formatAppError, type FormattedError } from "@/api/errors";
 import { Col } from "@/data/collections";
 import { fetchCollectionWithFallback } from "@/data/firestore";
+import { MerchantDeliveriesPanel } from "./MerchantDeliveries";
+import { MerchantRetailOrdersPanel } from "./MerchantRetailOrders";
+import { MerchantCalendarPanel } from "./MerchantCalendar";
+import { PamphletPreviewModal, type PamphletPreviewItem } from "@/shared/PamphletPreviewModal";
 
 const MERCHANT_NAV: NavItem[] = [
-  { to: "/gigs", label: "Incoming Gigs", icon: <Storefront size={18} />, end: true },
+  { to: "/gigs", label: "Gigs", icon: <Storefront size={18} />, end: true },
   { to: "/pickups", label: "Buyer Pickups", icon: <Package size={18} /> },
   { to: "/wholesale", label: "Wholesale", icon: <ShoppingCart size={18} /> },
   { to: "/credit", label: "Credit & Cash", icon: <CreditCard size={18} /> },
@@ -37,28 +40,32 @@ export function MerchantGigsPage() {
   const merchantId = profile?.id?.startsWith("merch_") ? profile.id : "merch_sri_lakshmi";
 
   const [gigs, setGigs] = useState<ApiGig[]>([]);
-  const [ordersCount, setOrdersCount] = useState(0);
-  const [creditAvail, setCreditAvail] = useState(46600);
-  const [creditLimit, setCreditLimit] = useState(75000);
-  const [cashOnHand, setCashOnHand] = useState(12450);
+  const [orders, setOrders] = useState<ApiOrder[]>([]);
   const [homeDelivery, setHomeDelivery] = useState(true);
   const [deliveryFee, setDeliveryFee] = useState("20");
   const [savingSettings, setSavingSettings] = useState(false);
+  const [upcomingGigs, setUpcomingGigs] = useState<Array<Record<string, unknown>>>([]);
+  const [statusFilter, setStatusFilter] = useState<"all" | "scheduled" | "running">("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [hasOrdersOnly, setHasOrdersOnly] = useState(false);
+  const [dateFilter, setDateFilter] = useState("");
+  const [activePamphlet, setActivePamphlet] = useState<{
+    gigId: string;
+    status: "scheduled" | "running";
+    items: Array<Record<string, unknown>>;
+  } | null>(null);
 
   const loadData = useCallback(async () => {
     try {
-      const [gigsRows, ordersRows, cRes, cashRes, uRes] = await Promise.all([
+      const [gigsRows, ordersRows, uRes, upRes] = await Promise.all([
         fetchCollectionWithFallback<ApiGig>(Col.Gigs, [], async () => (await rustApi.listGigs()).gigs || [], 50),
         fetchCollectionWithFallback<ApiOrder>(Col.Orders, [], async () => (await rustApi.listOrders()).orders || [], 100),
-        rustApi.getCreditStatement(merchantId).catch(() => ({ summary: {} as Record<string, unknown> })),
-        rustApi.getCashCustody(merchantId).catch(() => ({ summary: {} as Record<string, unknown> })),
         rustApi.getUser(merchantId).catch(() => ({ user: null as Record<string, unknown> | null })),
+        rustApi.listMerchantUpcomingGigs().catch(() => ({ gigs: [] as Array<Record<string, unknown>> })),
       ]);
       setGigs(gigsRows);
-      setOrdersCount(ordersRows.filter((o) => o.status.toLowerCase() !== "delivered" && o.status.toLowerCase() !== "cancelled").length);
-      setCreditAvail(Number(cRes.summary?.totalAvailable ?? 46600));
-      setCreditLimit(Number(cRes.summary?.totalLimit ?? 75000));
-      setCashOnHand(Number(cashRes.summary?.activeBalance ?? 12450));
+      setUpcomingGigs(upRes.gigs || []);
+      setOrders(ordersRows);
       if (uRes.user) {
         setHomeDelivery(Boolean(uRes.user.home_delivery_enabled ?? true));
         setDeliveryFee(String(uRes.user.home_delivery_fee ?? 20));
@@ -76,9 +83,9 @@ export function MerchantGigsPage() {
     try {
       await rustApi.acknowledgeGig(gigId, { merchantId });
       await loadData();
-      push(`PUDO arrival readiness confirmed for ${gigId}`, "success");
+      push(`Shop readiness confirmed for ${gigId}`, "success");
     } catch (err) {
-      push(formatAppError(err, "PUDO readiness").message, "error");
+      push(formatAppError(err, "Shop readiness").message, "error");
     }
   }
 
@@ -90,7 +97,7 @@ export function MerchantGigsPage() {
         homeDeliveryEnabled: homeDelivery,
         homeDeliveryFee: Number(deliveryFee) || 20,
       });
-      push("PUDO home delivery settings updated.", "success");
+      push("Shop delivery settings updated.", "success");
     } catch (err) {
       push(formatAppError(err, "Shop settings").message, "error");
     } finally {
@@ -98,31 +105,192 @@ export function MerchantGigsPage() {
     }
   }
 
+  async function handleOpenPamphlet(gigId: string, normalizedStatus: "scheduled" | "running") {
+    try {
+      const res = await rustApi.getMerchantGigPamphlet(gigId);
+      setActivePamphlet({ gigId, status: normalizedStatus, items: res.items || [] });
+    } catch (err) {
+      push(formatAppError(err, "Open pamphlet").message, "error");
+    }
+  }
+
+  const normalizeGigStatus = (rawStatus: string): "scheduled" | "running" | "other" => {
+    const s = rawStatus.toLowerCase();
+    if (s === "scheduled") return "scheduled";
+    if (s === "running" || s === "started" || s === "in_transit") return "running";
+    return "other";
+  };
+
+  const visibleGigs = (upcomingGigs.length > 0 ? upcomingGigs : gigs)
+    .map((raw) => raw as ApiGig & Record<string, unknown>)
+    .filter((gig) => {
+      const norm = normalizeGigStatus(String(gig.status || "scheduled"));
+      if (norm === "other") return false;
+      if (statusFilter !== "all" && norm !== statusFilter) return false;
+      const gigId = String(gig.id || gig.gigId || "");
+      const linkedOrders = orders.filter((o) => o.gig_id === gigId);
+      if (hasOrdersOnly && linkedOrders.length === 0) return false;
+      const q = searchQuery.trim().toLowerCase();
+      if (q) {
+        const hay = `${gigId} ${String(gig.title || "")} ${(gig.stops || []).join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (dateFilter) {
+        const d = String(gig.scheduledStartAt || gig.startDatetime || "").slice(0, 10);
+        if (d && d !== dateFilter) return false;
+      }
+      return true;
+    });
+
   return (
-    <WorkspaceLayout title="Incoming Village Gigs & PUDO Hub" roleLabel="Merchant" navItems={MERCHANT_NAV}>
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <StatTile
-          label="Available Credit"
-          value={formatMoney(creditAvail)}
-          meta={`of ${formatMoney(creditLimit)} limit`}
-          icon={<CreditCard size={18} />}
-        />
-        <StatTile
-          label="Active Buyer Pickups"
-          value={ordersCount}
-          meta="Orders Service (:4002)"
-          icon={<Package size={18} />}
-        />
-        <StatTile
-          label="CoD Cash On Hand"
-          value={formatMoney(cashOnHand)}
-          meta="Awaiting driver handover OTP"
-          icon={<CurrencyInr size={18} />}
-        />
+    <WorkspaceLayout title="Gigs" roleLabel="Merchant" navItems={MERCHANT_NAV}>
+      <Card className="space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <Input
+            label="Search Gigs"
+            placeholder="Gig ID, route, stop..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          <Select
+            label="Status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as "all" | "scheduled" | "running")}
+          >
+            <option value="all">All (Scheduled &amp; Running)</option>
+            <option value="scheduled">Scheduled</option>
+            <option value="running">Running</option>
+          </Select>
+          <Input
+            label="Departure Date"
+            type="date"
+            value={dateFilter}
+            onChange={(e) => setDateFilter(e.target.value)}
+          />
+          <label className="flex items-center gap-2 text-sm text-[#141A16] min-h-[44px] self-end pb-1">
+            <input
+              type="checkbox"
+              checked={hasOrdersOnly}
+              onChange={(e) => setHasOrdersOnly(e.target.checked)}
+              className="h-4 w-4 accent-[#0A7B71]"
+            />
+            <span>Has linked orders</span>
+          </label>
+        </div>
+      </Card>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {visibleGigs.map((gig) => {
+          const gigId = String(gig.id || gig.gigId || "");
+          const normStatus = normalizeGigStatus(String(gig.status || "scheduled")) as "scheduled" | "running";
+          const isReady = (gig.ready_merchants || []).includes(merchantId);
+          const schedStart = String(gig.scheduledStartAt || gig.startDatetime || "");
+          const cutoffAt = String(gig.wholesaleOrderCutoffAt || "");
+          const linkedOrders = orders.filter((o) => o.gig_id === gigId);
+          return (
+            <Card key={gigId} className="space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-[#526058] tabular-nums">{gigId}</div>
+                  <h2 className="text-base font-bold text-[#141A16]">{String(gig.title || "Scheduled Delivery Gig")}</h2>
+                </div>
+                <Badge tone={normStatus === "running" ? "info" : "neutral"}>
+                  {normStatus}
+                </Badge>
+              </div>
+              <div className="text-xs text-[#526058] space-y-1">
+                {schedStart && <div>Scheduled Departure: <strong>{schedStart.slice(0, 16).replace("T", " ")}</strong></div>}
+                {cutoffAt && <div>Order Before (Cutoff): <strong>{cutoffAt.slice(0, 16).replace("T", " ")}</strong></div>}
+                <div>
+                  Tracking: Stop #{Number(gig.currentVillageIndex ?? 0) + 1} ({String(gig.currentVillageStatus || "none")})
+                </div>
+                {gig.driver_name && <div>Driver: {String(gig.driver_name)} ({String(gig.vehicle_number || "")})</div>}
+                {(gig.stops || []).length > 0 && <div>Stops: {(gig.stops || []).join(" → ")}</div>}
+              </div>
+
+              <div className="rounded-[8px] border border-[#E2E6E1] bg-[#F7F8F6] px-3 py-2 text-xs">
+                <div className="font-semibold text-[#141A16]">
+                  Linked Orders ({linkedOrders.length})
+                </div>
+                {linkedOrders.length > 0 && (
+                  <div className="mt-1 space-y-1 text-[#526058]">
+                    {linkedOrders.slice(0, 3).map((o) => (
+                      <div key={o.order_id} className="flex justify-between gap-2 tabular-nums">
+                        <span className="truncate">{o.order_id}</span>
+                        <span>{o.status.replace(/_/g, " ")} · {formatMoney(o.total_amount)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="secondary" className="min-h-[44px]" onClick={() => void handleOpenPamphlet(gigId, normStatus)}>
+                  Open Pamphlet
+                </Button>
+                <Button
+                  variant={isReady ? "secondary" : "primary"}
+                  size="sm"
+                  className="min-h-[44px]"
+                  onClick={() => void handleAcknowledge(gigId)}
+                >
+                  <CheckCircle size={15} />
+                  {isReady ? "Readiness confirmed" : "Confirm readiness"}
+                </Button>
+              </div>
+            </Card>
+          );
+        })}
+        {visibleGigs.length === 0 && (
+          <Card className="md:col-span-2 text-sm text-[#526058]">
+            No scheduled or running Gigs match your filters.
+          </Card>
+        )}
       </div>
 
+      <PamphletPreviewModal
+        open={Boolean(activePamphlet)}
+        onClose={() => setActivePamphlet(null)}
+        title={`Pamphlet — Gig ${activePamphlet?.gigId ?? ""}`}
+        subtitle="Shared live view across Supplier, Driver, Merchant & Buyer (dynamic stock based on orders)"
+        statusLabel={activePamphlet?.status === "scheduled" ? "Wholesale ordering open" : "View-only (Running)"}
+        statusTone={activePamphlet?.status === "scheduled" ? "accent" : "neutral"}
+        items={
+          activePamphlet
+            ? activePamphlet.items.map((it): PamphletPreviewItem => {
+                const skuId = String(it.skuId || it.skuCode || it.id || "");
+                const orderedFromGig = orders
+                  .filter((o) => o.gig_id === activePamphlet.gigId && o.status.toLowerCase() !== "cancelled")
+                  .flatMap((o) => o.items || [])
+                  .filter((li) => li.skuId === skuId)
+                  .reduce((sum, li) => sum + Number(li.qty || 0), 0);
+                return {
+                  skuId,
+                  name: String(it.name || it.skuCode || it.skuId || "Item"),
+                  unit: it.unit ? String(it.unit) : undefined,
+                  allocatedQty: Number(it.allocatedQty ?? it.qty ?? 0),
+                  orderedQty: Number(it.orderedQty ?? orderedFromGig),
+                  unitPriceInr: Number(it.unitPriceInr ?? it.priceInr ?? 0),
+                  mrpInr: it.mrpInr ? Number(it.mrpInr) : undefined,
+                };
+              })
+            : []
+        }
+        footer={
+          activePamphlet?.status === "scheduled" ? (
+            <a
+              href="/wholesale"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-[8px] bg-[#0A7B71] px-4 text-xs font-semibold text-white hover:bg-[#085C54]"
+            >
+              <ShoppingCart size={15} />
+              Place Wholesale Order
+            </a>
+          ) : undefined
+        }
+      />
+
       <Card className="space-y-3">
-        <h2 className="text-sm font-bold text-[#141A16]">Village Home Delivery Configuration (US-02.01.01)</h2>
+        <h2 className="text-sm font-bold text-[#141A16]">Shop Settings</h2>
         <form onSubmit={saveShopSettings} className="flex flex-wrap items-end gap-4">
           <label className="flex items-center gap-2 text-sm text-[#141A16] min-h-[44px]">
             <input
@@ -142,41 +310,12 @@ export function MerchantGigsPage() {
             />
           </div>
           <Button type="submit" size="md" loading={savingSettings}>
-            Save PUDO config
+            Save settings
           </Button>
         </form>
       </Card>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {gigs.map((gig) => {
-          const isReady = (gig.ready_merchants || []).includes(merchantId);
-          return (
-            <Card key={gig.id} className="space-y-4">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="text-xs font-semibold text-[#526058] tabular-nums">{gig.id}</div>
-                  <h2 className="text-base font-bold text-[#141A16]">{gig.title}</h2>
-                </div>
-                <Badge tone={gig.status === "in_transit" ? "info" : "neutral"}>
-                  {gig.status.replace(/_/g, " ")}
-                </Badge>
-              </div>
-              <div className="text-xs text-[#526058] space-y-1">
-                <div>Driver: {gig.driver_name} ({gig.vehicle_number})</div>
-                <div>Stops: {(gig.stops || []).join(" → ")}</div>
-              </div>
-              <Button
-                variant={isReady ? "secondary" : "primary"}
-                size="sm"
-                onClick={() => void handleAcknowledge(gig.id)}
-              >
-                <CheckCircle size={15} />
-                {isReady ? "PUDO readiness confirmed" : "Confirm PUDO readiness"}
-              </Button>
-            </Card>
-          );
-        })}
-      </div>
+      <MerchantDeliveriesPanel />
     </WorkspaceLayout>
   );
 }
@@ -244,6 +383,7 @@ export function MerchantPickupsPage() {
 
   return (
     <WorkspaceLayout title="Buyer Pickup Verification (PUDO Counter)" roleLabel="Merchant" navItems={MERCHANT_NAV}>
+      <MerchantRetailOrdersPanel />
       {bannerError && (
         <ErrorBanner
           title={bannerError.title}
@@ -316,6 +456,8 @@ export function MerchantPickupsPage() {
           );
         })}
       </div>
+
+      <MerchantDeliveriesPanel />
     </WorkspaceLayout>
   );
 }
@@ -630,7 +772,7 @@ export function MerchantCreditPage() {
 
   async function handleAcceptTerms() {
     try {
-      await rustApi.acceptCreditTerms(merchantId, "sup_ongole_01", {
+      await rustApi.acceptCreditTerms(merchantId, profile?.supplierId || "", {
         termsVersion: "v2.1",
         cycleDays: 14,
         interestRatePct: 1.5,
@@ -647,8 +789,8 @@ export function MerchantCreditPage() {
     try {
       const res = await rustApi.declareCashHandover({
         driverId: merchantId,
-        recipientId: "drv_ramesh_01",
-        declaredAmount: Number(cashDeclAmount) || 6000,
+        recipientId: profile?.supplierId || "",
+        declaredAmount: Number(cashDeclAmount) || 0,
       });
       await loadAll();
       push(`Cash handover ${res.handoverId} declared! Share OTP ${res.verificationCode} with Driver.`, "success");
@@ -822,7 +964,10 @@ export function MerchantCreditPage() {
 export function MerchantSchedulePage() {
   return (
     <WorkspaceLayout title="Shop Working Days & Hours" roleLabel="Merchant" navItems={MERCHANT_NAV}>
-      <WorkingDaysSchedulePanel roleKind="merchant" />
+      <div className="space-y-4">
+        <MerchantCalendarPanel />
+        <WorkingDaysSchedulePanel roleKind="merchant" />
+      </div>
     </WorkspaceLayout>
   );
 }

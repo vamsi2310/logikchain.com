@@ -419,6 +419,7 @@ dependencies = [
  "chrono",
  "dotenvy",
  "logikchain-common",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

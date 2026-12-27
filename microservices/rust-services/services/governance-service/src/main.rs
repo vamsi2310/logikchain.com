@@ -7,7 +7,8 @@ use axum::{
 };
 use chrono::Utc;
 use logikchain_common::{
-    ensure_outbox_schema, init_sqlite_pool, insert_outbox_event, DbPool, OutboxEvent, OutboxWorker,
+    ensure_outbox_schema, init_sqlite_pool, insert_outbox_event, require_support_session,
+    BridgeClient, DbPool, OutboxEvent, OutboxWorker,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -21,6 +22,7 @@ struct AppState {
     pool: DbPool,
     outbox_worker: Arc<OutboxWorker>,
     service_name: String,
+    bridge_url: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -33,19 +35,73 @@ struct InboundSyncRequest {
 }
 
 
+async fn handle_list_disputes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let _ = require_support_session(
+        headers.get("x-user-uid").and_then(|h| h.to_str().ok()),
+        headers.get("x-user-role").and_then(|h| h.to_str().ok()),
+        headers.get("x-user-status").and_then(|h| h.to_str().ok()),
+        headers.get("x-correlation-id").and_then(|h| h.to_str().ok()),
+    )
+    .map_err(|e| {
+        let code = StatusCode::from_u16(e.status_code).unwrap_or(StatusCode::FORBIDDEN);
+        (code, Json(json!({ "error": { "code": e.code, "message": e.message } })))
+    })?;
+
+    let client = BridgeClient::new(state.bridge_url.clone());
+    let disputes = client
+        .get_collection("Disputes", 200)
+        .await
+        .unwrap_or_default();
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "success": true, "disputes": disputes })),
+    ))
+}
+
 async fn handle_log_action(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Result<impl IntoResponse, StatusCode> {
     let id = format!("aud_{}", Uuid::new_v4().simple());
-    let actor = payload.get("actorId").and_then(|v| v.as_str()).unwrap_or("system");
+    let header_uid = headers.get("x-user-uid").and_then(|v| v.to_str().ok());
+    let header_role = headers.get("x-user-role").and_then(|v| v.to_str().ok());
+    let header_corr = headers.get("x-correlation-id").and_then(|v| v.to_str().ok());
+
+    let actor = payload
+        .get("actorUid")
+        .or_else(|| payload.get("actorId"))
+        .and_then(|v| v.as_str())
+        .or(header_uid)
+        .unwrap_or("system");
+    let actor_role = payload
+        .get("actorRole")
+        .and_then(|v| v.as_str())
+        .or(header_role)
+        .unwrap_or("system");
+    let correlation_id = payload
+        .get("correlationId")
+        .and_then(|v| v.as_str())
+        .or(header_corr)
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("corr_{}", Uuid::new_v4().simple()));
     let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("STATE_TRANSITION");
-    let entity = payload.get("entity").and_then(|v| v.as_str()).unwrap_or("user");
+    let entity = payload
+        .get("targetCollection")
+        .or_else(|| payload.get("entity"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("user");
     let subject_id = payload
-        .get("subjectId")
+        .get("targetId")
+        .or_else(|| payload.get("subjectId"))
         .or_else(|| payload.get("targetUid"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
+    let reason = payload.get("reason").and_then(|v| v.as_str()).unwrap_or("");
     let now = Utc::now().to_rfc3339();
 
     let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -56,11 +112,18 @@ async fn handle_log_action(
     ).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let mut firestore_doc = payload.as_object().cloned().unwrap_or_default();
+    firestore_doc.insert("auditId".to_string(), json!(id));
     firestore_doc.insert("id".to_string(), json!(id));
+    firestore_doc.insert("correlationId".to_string(), json!(correlation_id));
+    firestore_doc.insert("actorUid".to_string(), json!(actor));
     firestore_doc.insert("actorId".to_string(), json!(actor));
-    firestore_doc.insert("subjectId".to_string(), json!(subject_id));
+    firestore_doc.insert("actorRole".to_string(), json!(actor_role));
     firestore_doc.insert("action".to_string(), json!(action));
+    firestore_doc.insert("targetCollection".to_string(), json!(entity));
     firestore_doc.insert("entity".to_string(), json!(entity));
+    firestore_doc.insert("targetId".to_string(), json!(subject_id));
+    firestore_doc.insert("subjectId".to_string(), json!(subject_id));
+    firestore_doc.insert("reason".to_string(), json!(reason));
     firestore_doc.insert("createdAt".to_string(), json!(now));
 
     let _ = insert_outbox_event(
@@ -220,7 +283,7 @@ async fn main() -> anyhow::Result<()> {
 
     let outbox_worker = Arc::new(OutboxWorker::new(
         pool.clone(),
-        bridge_url,
+        bridge_url.clone(),
         sync_interval_ms,
         50,
     ));
@@ -231,6 +294,7 @@ async fn main() -> anyhow::Result<()> {
         pool,
         outbox_worker,
         service_name: service_name.clone(),
+        bridge_url,
     };
 
     let app = Router::new()
@@ -240,6 +304,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/internal/sync-inbound", post(handle_inbound_sync))
         
         .route("/v1/governance/audit-logs", get(handle_list_audit_logs).post(handle_log_action))
+        .route("/v1/governance/disputes", get(handle_list_disputes))
         .route("/governance/audit-logs", get(handle_list_audit_logs).post(handle_log_action))
     
         .layer(CorsLayer::permissive())

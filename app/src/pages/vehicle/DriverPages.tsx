@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Truck, CurrencyInr, DeviceMobile, MapPin, Bank, ShieldCheck, WarningCircle, Clock } from "@phosphor-icons/react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Truck, CurrencyInr, Bell, MapPin, Bank, ShieldCheck, WarningCircle, Clock, NavigationArrow, CheckCircle, FolderOpen } from "@phosphor-icons/react";
+import { collection, onSnapshot, query, where } from "firebase/firestore";
 import { WorkspaceLayout, type NavItem } from "@/ui/Layout";
 import { Badge, Button, Card, ErrorBanner, Input, Select, StatTile } from "@/ui/primitives";
 import { DriverShiftSchedulePanel } from "@/shared/ScheduleManager";
@@ -10,6 +11,11 @@ import { rustApi, type ApiGig, type ApiOrder } from "@/api/microservices";
 import { formatAppError, type FormattedError } from "@/api/errors";
 import { Col } from "@/data/collections";
 import { fetchCollectionWithFallback } from "@/data/firestore";
+import { getDb } from "@/firebase/app";
+import { registerWebPushToken, subscribeForegroundMessages } from "@/firebase/messaging";
+import type { DriverGig, DriverNotification, DriverOrder, VillageStop } from "@/types/driver";
+import { DriverActiveJourney } from "./DriverActiveJourney";
+import { DriverVillageOrders } from "./DriverVillageOrders";
 
 const DRIVER_NAV: NavItem[] = [
   { to: "/gigs", label: "Assigned Gigs", icon: <Truck size={18} />, end: true },
@@ -18,9 +24,101 @@ const DRIVER_NAV: NavItem[] = [
   { to: "/earnings", label: "Earnings & Payouts", icon: <Bank size={18} /> },
 ];
 
+function normalizeDriverGig(raw: ApiGig | Record<string, any>): DriverGig {
+  const rawStops = Array.isArray((raw as any).stops) ? (raw as any).stops : [];
+  const stops: VillageStop[] = rawStops.map((s: any, idx: number) => {
+    if (typeof s === "string") {
+      return {
+        villageId: `vil_${idx}_${s.toLowerCase().replace(/[^a-z0-9]/g, "")}`,
+        villageName: s,
+        sequenceIndex: idx,
+        location: { lat: 15.2167 + idx * 0.03, lng: 79.9 + idx * 0.02 },
+        status: idx < Number((raw as any).current_stop_index ?? 0) ? "completed" : "pending",
+        totalOrders: 0,
+        pendingOrders: 0,
+      };
+    }
+    return {
+      villageId: String(s.villageId || `vil_${idx}`),
+      villageName: String(s.villageName || s.name || `Stop ${idx + 1}`),
+      sequenceIndex: Number(s.sequenceIndex ?? idx),
+      location: s.location && typeof s.location.lat === "number" ? s.location : { lat: 15.2167, lng: 79.9 },
+      geofencePolygon: s.geofencePolygon,
+      status: (s.status as VillageStop["status"]) || "pending",
+      arrivedAt: s.arrivedAt,
+      completedAt: s.completedAt,
+      totalOrders: Number(s.totalOrders ?? 0),
+      pendingOrders: Number(s.pendingOrders ?? 0),
+    };
+  });
+  const rawStatus = String((raw as any).status || "assigned");
+  const ackAt = (raw as any).acknowledgedAt || (raw as any).driver_acknowledged_at || (raw as any).driverAcknowledgedAt;
+  const curVillageStatus = String((raw as any).currentVillageStatus || (raw as any).current_village_status || "none");
+  const status: DriverGig["status"] =
+    rawStatus === "scheduled"
+      ? "assigned"
+      : rawStatus === "loading"
+        ? "loading"
+        : rawStatus === "running" || rawStatus === "created" || rawStatus === "started"
+          ? curVillageStatus !== "none" || (raw as any).startedAt
+            ? "in_transit"
+            : ackAt
+              ? "acknowledged"
+              : "assigned"
+          : (rawStatus as DriverGig["status"]);
+  return {
+    id: String((raw as any).id || ""),
+    routeId: String((raw as any).routeId || (raw as any).route_id || ""),
+    routeName: String((raw as any).routeName || (raw as any).title || "Assigned Route"),
+    supplierId: String((raw as any).supplierId || (raw as any).supplier_id || ""),
+    vehicleId: String((raw as any).vehicleId || (raw as any).driver_id || ""),
+    hubId: String((raw as any).hubId || "Hub"),
+    status,
+    suspensionReason: (raw as any).suspensionReason,
+    suspendedBy: (raw as any).suspendedBy,
+    suspendedByRole: (raw as any).suspendedByRole,
+    scheduledDepartureAt: String((raw as any).scheduledDepartureAt || (raw as any).start_datetime || ""),
+    assignedAt: String((raw as any).assignedAt || (raw as any).created_at || ""),
+    acknowledgedAt: (raw as any).acknowledgedAt || (raw as any).driver_acknowledged_at,
+    startedAt: (raw as any).startedAt,
+    completedAt: (raw as any).completedAt,
+    activeVillageIndex: Number((raw as any).activeVillageIndex ?? (raw as any).current_stop_index ?? 0),
+    stops,
+  };
+}
+
+function normalizeDriverOrder(raw: ApiOrder | Record<string, any>): DriverOrder {
+  const r = raw as any;
+  const rawDeliveryStatus = String(r.deliveryStatus || r.status || "pending").toLowerCase();
+  const maskedStatus = rawDeliveryStatus === "disputed" ? "submitted" : rawDeliveryStatus;
+  return {
+    id: String(r.id || r.order_id || ""),
+    gigId: String(r.gigId || r.gig_id || ""),
+    villageId: String(r.villageId || r.village_id || ""),
+    merchantId: String(r.merchantId || r.merchant_id || "mer_default"),
+    merchantName: String(r.merchantName || r.merchant_name || "Village Merchant"),
+    recipientName: String(r.recipientName || r.buyer_name || r.buyer_id || "Customer"),
+    recipientPhone: r.recipientPhone,
+    items: Array.isArray(r.items) ? r.items : [],
+    collectionAmount: Number(r.collectionAmount ?? r.total_amount ?? 0),
+    currency: String(r.currency || "INR"),
+    deliveryStatus: maskedStatus as DriverOrder["deliveryStatus"],
+    undeliveredReasonCode: r.undeliveredReasonCode,
+    undeliveredReasonText: r.undeliveredReasonText,
+    submissionId: r.submissionId,
+  };
+}
+
 export function DriverGigsPage() {
-  const [gigs, setGigs] = useState<ApiGig[]>([]);
-  const [orders, setOrders] = useState<ApiOrder[]>([]);
+  const { user } = useSession();
+  const { push } = useToast();
+  const [gigs, setGigs] = useState<DriverGig[]>([]);
+  const [orders, setOrders] = useState<DriverOrder[]>([]);
+  const [notifications, setNotifications] = useState<DriverNotification[]>([]);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [openedGigId, setOpenedGigId] = useState<string | null>(null);
+  const [activeJourneyGigId, setActiveJourneyGigId] = useState<string | null>(null);
+  const [busyGigId, setBusyGigId] = useState<string | null>(null);
 
   useEffect(() => {
     void Promise.all([
@@ -28,61 +126,350 @@ export function DriverGigsPage() {
       fetchCollectionWithFallback<ApiOrder>(Col.Orders, [], async () => (await rustApi.listOrders()).orders || [], 100),
     ])
       .then(([gigsRows, ordersRows]) => {
-        setGigs(gigsRows);
-        setOrders(ordersRows);
+        setGigs(gigsRows.map(normalizeDriverGig));
+        setOrders(ordersRows.map(normalizeDriverOrder));
       })
       .catch(() => {});
   }, []);
 
+  // Register Web Push & subscribe to live Firestore Notifications for this driver
+  useEffect(() => {
+    if (!user) return;
+    void registerWebPushToken();
+    let unsubFg: (() => void) | undefined;
+    void subscribeForegroundMessages((msg) => {
+      const cat = String(msg.data?.category || "");
+      if (cat === "delivery_disputed") return;
+      push(msg.notification?.title ? `${msg.notification.title}: ${msg.notification.body || ""}` : "New gig update received", "info");
+    }).then((fn) => {
+      unsubFg = fn;
+    });
+
+    const q = query(collection(getDb(), "Notifications"), where("recipientUid", "==", user.uid));
+    const unsubSnap = onSnapshot(
+      q,
+      (snap) => {
+        const rows = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Record<string, any>) }) as DriverNotification & { category?: string })
+          .filter((n) => String(n.category || "") !== "delivery_disputed");
+        rows.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+        setNotifications(rows);
+      },
+      () => {},
+    );
+    return () => {
+      unsubSnap();
+      unsubFg?.();
+    };
+  }, [user, push]);
+
+  const unreadCount = useMemo(() => notifications.filter((n) => !n.read).length, [notifications]);
+  const openedGig = useMemo(() => gigs.find((g) => g.id === openedGigId) || null, [gigs, openedGigId]);
+  const activeJourneyGig = useMemo(() => gigs.find((g) => g.id === activeJourneyGigId) || null, [gigs, activeJourneyGigId]);
+
+  async function handleAcknowledge(gigId: string) {
+    setBusyGigId(gigId);
+    try {
+      await rustApi.postGigAction(gigId, { action: "acknowledge", idempotencyKey: crypto.randomUUID() });
+      setGigs((prev) =>
+        prev.map((g) =>
+          g.id === gigId ? { ...g, status: "acknowledged", acknowledgedAt: new Date().toISOString() } : g,
+        ),
+      );
+      push("Gig acknowledged. You can now start your journey.", "success");
+    } catch (err) {
+      push(formatAppError(err, "Acknowledge gig").message, "error");
+    } finally {
+      setBusyGigId(null);
+    }
+  }
+
+  async function handleStartLoading(gigId: string) {
+    setBusyGigId(gigId);
+    try {
+      await rustApi.postGigAction(gigId, { action: "start_loading", idempotencyKey: crypto.randomUUID() });
+      setGigs((prev) => prev.map((g) => (g.id === gigId ? { ...g, status: "loading" } : g)));
+      push("Gig marked as Loading.", "success");
+    } catch (err) {
+      push(formatAppError(err, "Start loading").message, "error");
+    } finally {
+      setBusyGigId(null);
+    }
+  }
+
+  async function handleSuspendGig(gigId: string) {
+    const reason = window.prompt("Enter reason for suspending this gig (required):");
+    if (!reason || !reason.trim()) return;
+    setBusyGigId(gigId);
+    try {
+      await rustApi.postGigAction(gigId, {
+        action: "suspend",
+        reason: reason.trim(),
+        suspensionReason: reason.trim(),
+        idempotencyKey: crypto.randomUUID(),
+      });
+      setGigs((prev) =>
+        prev.map((g) =>
+          g.id === gigId
+            ? {
+                ...g,
+                status: "suspended",
+                suspensionReason: reason.trim(),
+                suspendedBy: user?.uid,
+                suspendedByRole: "vehicle",
+              }
+            : g,
+        ),
+      );
+      push("Gig suspended. Supplier and Support have been notified.", "success");
+    } catch (err) {
+      push(formatAppError(err, "Suspend gig").message, "error");
+    } finally {
+      setBusyGigId(null);
+    }
+  }
+
+  async function handleResumeGig(gigId: string) {
+    setBusyGigId(gigId);
+    try {
+      await rustApi.postGigAction(gigId, { action: "resume", idempotencyKey: crypto.randomUUID() });
+      setGigs((prev) =>
+        prev.map((g) =>
+          g.id === gigId
+            ? { ...g, status: "in_transit", suspensionReason: undefined, suspendedBy: undefined, suspendedByRole: undefined }
+            : g,
+        ),
+      );
+      push("Gig resumed.", "success");
+    } catch (err) {
+      push(formatAppError(err, "Resume gig").message, "error");
+    } finally {
+      setBusyGigId(null);
+    }
+  }
+
+  async function handleStartJourney(gigId: string) {
+    setBusyGigId(gigId);
+    try {
+      await rustApi.postGigAction(gigId, { action: "start_journey", idempotencyKey: crypto.randomUUID() });
+      setGigs((prev) =>
+        prev.map((g) =>
+          g.id === gigId ? { ...g, status: "in_transit", startedAt: new Date().toISOString() } : g,
+        ),
+      );
+      setActiveJourneyGigId(gigId);
+      setOpenedGigId(null);
+      push("Journey started! Navigating to first village.", "success");
+    } catch (err) {
+      push(formatAppError(err, "Start journey").message, "error");
+    } finally {
+      setBusyGigId(null);
+    }
+  }
+
+  async function handleMarkNotificationRead(notif: DriverNotification) {
+    if (!notif.read) {
+      setNotifications((prev) => prev.map((n) => (n.id === notif.id ? { ...n, read: true } : n)));
+      await rustApi.markNotificationRead(notif.id).catch(() => {});
+    }
+    if (notif.gigId) {
+      setOpenedGigId(notif.gigId);
+      setShowNotifications(false);
+    }
+  }
+
+  if (activeJourneyGig) {
+    return (
+      <WorkspaceLayout title={`Active Journey · ${activeJourneyGig.routeName}`} roleLabel="Fleet Driver" navItems={DRIVER_NAV}>
+        <div className="mb-3">
+          <Button type="button" variant="secondary" size="sm" onClick={() => setActiveJourneyGigId(null)}>
+            ← Back to Assigned Gigs
+          </Button>
+        </div>
+        <DriverActiveJourney
+          gig={activeJourneyGig}
+          orders={orders.filter((o) => o.gigId === activeJourneyGig.id)}
+          onGigUpdated={(updated) => setGigs((prev) => prev.map((g) => (g.id === updated.id ? updated : g)))}
+          onOrdersUpdated={(updatedSubset) =>
+            setOrders((prev) => {
+              const map = new Map(updatedSubset.map((o) => [o.id, o]));
+              return prev.map((o) => map.get(o.id) || o);
+            })
+          }
+          onExit={() => setActiveJourneyGigId(null)}
+        />
+      </WorkspaceLayout>
+    );
+  }
+
   return (
     <WorkspaceLayout title="Assigned Vehicle Gigs" roleLabel="Fleet Driver" navItems={DRIVER_NAV}>
-      {/* Official Client Handoff Notice per Logikchain_Architecture.md §2 */}
-      <Card className="border-[#FCD9BD] bg-[#FFF6EE]/60 flex flex-wrap items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 text-sm font-bold text-[#D85604]">
-            <DeviceMobile size={18} />
-            <span>Official Driver Execution: Android App</span>
-          </div>
-          <p className="text-xs text-[#526058] max-w-[68ch]">
-            Field execution (starting gigs, background GPS pings, camera POD) runs on the official Android app with durable Room outbox. Web provides live manifest visibility, cash custody checks, and payout beneficiary management.
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="text-xs text-[#526058]">
+          Acknowledge assigned gigs, open route manifests, and start village-by-village navigation.
         </div>
-        <Badge tone="accent">Read-only Route · Web Custody &amp; Payouts</Badge>
-      </Card>
+        <Button type="button" variant="secondary" size="sm" onClick={() => setShowNotifications((v) => !v)}>
+          <Bell size={16} />
+          Notifications {unreadCount > 0 ? `(${unreadCount})` : ""}
+        </Button>
+      </div>
+
+      {showNotifications && (
+        <Card className="p-4 space-y-2">
+          <div className="text-xs font-bold uppercase tracking-wide text-[#526058]">Driver Alerts</div>
+          {notifications.length === 0 ? (
+            <p className="text-xs text-[#526058]">No notifications yet.</p>
+          ) : (
+            <div className="divide-y divide-[#E7EDE9]">
+              {notifications.map((n) => (
+                <button
+                  key={n.id}
+                  type="button"
+                  onClick={() => void handleMarkNotificationRead(n)}
+                  className="w-full text-left py-2 flex items-start justify-between gap-2 text-xs hover:bg-[#F5F7F5] rounded px-2"
+                >
+                  <div>
+                    <div className="font-semibold text-[#1D2B24]">{n.title}</div>
+                    <div className="text-[#526058]">{n.body}</div>
+                  </div>
+                  {!n.read && <Badge tone="accent">New</Badge>}
+                </button>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
+
+      {openedGig && (
+        <Card className="p-4 space-y-3 border-[#1E6F4E]/40">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="text-xs font-mono text-[#526058]">{openedGig.id} · Hub: {openedGig.hubId}</div>
+              <h2 className="text-base font-bold text-[#1D2B24]">{openedGig.routeName}</h2>
+            </div>
+            <div className="flex items-center gap-2">
+              {openedGig.status === "assigned" && (
+                <Button type="button" size="sm" disabled={busyGigId === openedGig.id} onClick={() => void handleAcknowledge(openedGig.id)}>
+                  <CheckCircle size={15} /> Acknowledge
+                </Button>
+              )}
+              {(openedGig.status === "assigned" || openedGig.status === "acknowledged") && (
+                <Button type="button" variant="secondary" size="sm" disabled={busyGigId === openedGig.id} onClick={() => void handleStartLoading(openedGig.id)}>
+                  <Truck size={15} /> Start Loading
+                </Button>
+              )}
+              {(openedGig.status === "acknowledged" || openedGig.status === "loading") && (
+                <Button type="button" size="sm" disabled={busyGigId === openedGig.id} onClick={() => void handleStartJourney(openedGig.id)}>
+                  <NavigationArrow size={15} /> Start Journey
+                </Button>
+              )}
+              {openedGig.status === "in_transit" && (
+                <Button type="button" size="sm" onClick={() => setActiveJourneyGigId(openedGig.id)}>
+                  <NavigationArrow size={15} /> Resume Navigation
+                </Button>
+              )}
+              {(openedGig.status === "loading" || openedGig.status === "in_transit") && (
+                <Button type="button" variant="danger" size="sm" disabled={busyGigId === openedGig.id} onClick={() => void handleSuspendGig(openedGig.id)}>
+                  <WarningCircle size={15} /> Suspend
+                </Button>
+              )}
+              {openedGig.status === "suspended" && openedGig.suspendedByRole === "vehicle" && openedGig.suspendedBy === user?.uid && (
+                <Button type="button" size="sm" disabled={busyGigId === openedGig.id} onClick={() => void handleResumeGig(openedGig.id)}>
+                  <NavigationArrow size={15} /> Resume Gig
+                </Button>
+              )}
+              <Button type="button" variant="secondary" size="sm" onClick={() => setOpenedGigId(null)}>
+                Close
+              </Button>
+            </div>
+          </div>
+          {openedGig.status === "suspended" && (
+            <div className="rounded-lg bg-[#FDF2F2] px-3 py-2 text-xs text-[#B3261E]">
+              Suspended: {openedGig.suspensionReason || "Contact Support or Supplier."}
+            </div>
+          )}
+          <div className="space-y-3">
+            {openedGig.stops.map((s) => (
+              <div key={s.villageId} className="space-y-2">
+                <div className="text-xs font-bold text-[#1D2B24]">
+                  Stop {s.sequenceIndex + 1}: {s.villageName}
+                </div>
+                <DriverVillageOrders
+                  gigId={openedGig.id}
+                  villageId={s.villageId}
+                  villageName={s.villageName}
+                  orders={orders.filter((o) => o.gigId === openedGig.id)}
+                  isOnline={typeof navigator !== "undefined" ? navigator.onLine : true}
+                  canSubmit={false}
+                  onSubmitted={() => {}}
+                />
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {gigs.map((g) => {
-          const gigOrders = orders.filter((o) => o.gig_id === g.id);
+          const gigOrders = orders.filter((o) => o.gigId === g.id);
           return (
             <Card key={g.id} className="space-y-3">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="text-xs font-semibold text-[#526058] tabular-nums">{g.id}</div>
-                  <h2 className="text-base font-bold text-[#141A16]">{g.title}</h2>
+                  <h2 className="text-base font-bold text-[#141A16]">{g.routeName}</h2>
                 </div>
-                <Badge tone={g.status === "in_transit" ? "info" : g.status === "completed" ? "accent" : "neutral"}>
+                <Badge
+                  tone={
+                    g.status === "in_transit"
+                      ? "info"
+                      : g.status === "completed"
+                        ? "accent"
+                        : g.status === "suspended"
+                          ? "danger"
+                          : "neutral"
+                  }
+                >
                   {g.status.replace(/_/g, " ")}
                 </Badge>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {(g.stops || []).map((s, idx) => (
+                {g.stops.map((s, idx) => (
                   <span
-                    key={s}
+                    key={s.villageId}
                     className={`inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-xs ${
-                      idx === g.current_stop_index
+                      idx === g.activeVillageIndex
                         ? "bg-[#FFF6EE] text-[#D85604] font-semibold border border-[#FCD9BD]"
                         : "bg-[#F0F2EF] text-[#141A16]"
                     }`}
                   >
                     <MapPin size={12} className="text-[#D85604]" />
-                    {s}
+                    {s.villageName}
                   </span>
                 ))}
               </div>
-              <div className="pt-2 border-t border-[#E2E6E1] flex items-center justify-between text-xs text-[#526058] tabular-nums">
-                <span>Vehicle: {g.vehicle_number}</span>
-                <span>Manifest Orders: {gigOrders.length || g.orders_count}</span>
-                <span>Departure Gate: {g.manifest_checked ? "Cleared" : "Pending"}</span>
+              <div className="pt-2 border-t border-[#E2E6E1] flex flex-wrap items-center justify-between gap-2 text-xs text-[#526058] tabular-nums">
+                <span>Stops: {g.stops.length} · Orders: {gigOrders.length}</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="button" variant="secondary" size="sm" onClick={() => setOpenedGigId(g.id)}>
+                    <FolderOpen size={14} /> Open Gig
+                  </Button>
+                  {g.status === "assigned" && (
+                    <Button type="button" size="sm" disabled={busyGigId === g.id} onClick={() => void handleAcknowledge(g.id)}>
+                      <CheckCircle size={14} /> Acknowledge
+                    </Button>
+                  )}
+                  {g.status === "acknowledged" && (
+                    <Button type="button" size="sm" disabled={busyGigId === g.id} onClick={() => void handleStartJourney(g.id)}>
+                      <NavigationArrow size={14} /> Start Journey
+                    </Button>
+                  )}
+                  {g.status === "in_transit" && (
+                    <Button type="button" size="sm" onClick={() => setActiveJourneyGigId(g.id)}>
+                      <NavigationArrow size={14} /> Active Navigation
+                    </Button>
+                  )}
+                </div>
               </div>
             </Card>
           );
@@ -95,14 +482,14 @@ export function DriverGigsPage() {
 export function DriverCustodyPage() {
   const { profile } = useSession();
   const { push } = useToast();
-  const driverId = profile?.id?.startsWith("drv_") ? profile.id : "drv_ramesh_01";
+  const driverId = profile?.id || "";
 
   const [summary, setSummary] = useState({
-    activeBalance: 6450,
-    totalCollected: 12450,
-    totalTurnedIn: 6000,
+    activeBalance: 0,
+    totalCollected: 0,
+    totalTurnedIn: 0,
     dailyLimit: 50000,
-    remainingHeadroom: 43550,
+    remainingHeadroom: 50000,
     unresolvedDiscrepancyCount: 0,
     isLocked: false,
   });
@@ -154,7 +541,7 @@ export function DriverCustodyPage() {
     try {
       const res = await rustApi.declareCashHandover({
         driverId,
-        recipientId: "Ongole Central Hub Cashier",
+        recipientId: "Supplier Depot Cashier",
         declaredAmount: Number(turnInAmt) || summary.activeBalance,
       });
       await loadAll();
@@ -242,12 +629,12 @@ export function DriverCustodyPage() {
 export function DriverEarningsPage() {
   const { profile } = useSession();
   const { push } = useToast();
-  const driverId = profile?.id?.startsWith("drv_") ? profile.id : "drv_ramesh_01";
+  const driverId = profile?.id || "";
 
   const [beneficiaries, setBeneficiaries] = useState<Array<Record<string, any>>>([]);
   const [requests, setRequests] = useState<Array<Record<string, any>>>([]);
   const [benType, setBenType] = useState<"bank" | "upi">("bank");
-  const [acctOrVpa, setAcctOrVpa] = useState("501002394821");
+  const [acctOrVpa, setAcctOrVpa] = useState("");
   const [ifsc, setIfsc] = useState("HDFC0001204");
   const [payoutAmt, setPayoutAmt] = useState("4850");
   const [bannerError, setBannerError] = useState<FormattedError | null>(null);

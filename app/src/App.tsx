@@ -4,9 +4,18 @@ import { AccountGuard, Guard } from "@/shared/guard";
 import { SplashScreen } from "@/shared/SplashScreen";
 import { roleHome, useSession } from "@/state/session";
 import type { UserRole } from "@/types/domain";
-import { PublicHomePage, PublicInfoPage } from "@/pages/public/PublicPages";
+import {
+  DriverInfoPage,
+  MerchantInfoPage,
+  PublicHomePage,
+  PublicInfoPage,
+  SupplierQualificationPage,
+} from "@/pages/public/PublicPages";
 import { StatusAndMicroservicesPage } from "@/pages/public/StatusPages";
 import { LoginPage, NotificationsPage, ProfilePage, UnauthorizedPage } from "@/pages/auth/AuthPages";
+import { SupplierSignupPage } from "@/pages/auth/SupplierSignupPage";
+import { NotificationPreferencesPage } from "@/pages/notifications/NotificationPreferences";
+import { SupportNotificationsPage } from "@/pages/notifications/SupportNotifications";
 
 const BuyerHomePage = lazy(() =>
   import("@/pages/buyer/BuyerPages").then((m) => ({ default: m.BuyerHomePage })),
@@ -87,6 +96,12 @@ const SupportCashPage = lazy(() =>
 const SupportConfigPage = lazy(() =>
   import("@/pages/support/SupportPages").then((m) => ({ default: m.SupportConfigPage })),
 );
+const SupportPlansPage = lazy(() =>
+  import("@/pages/support/SupportPages").then((m) => ({ default: m.SupportPlansPage })),
+);
+const SupportCategoriesPage = lazy(() =>
+  import("@/pages/support/SupportPages").then((m) => ({ default: m.SupportCategoriesPage })),
+);
 const SupportAuditPage = lazy(() =>
   import("@/pages/support/SupportPages").then((m) => ({ default: m.SupportAuditPage })),
 );
@@ -106,64 +121,10 @@ export function App() {
       <Routes>
         {/* Public & Architecture Routes */}
         <Route path="/" element={<PublicHomePage />} />
-        <Route
-          path="/how-it-works"
-          element={
-            <PublicInfoPage
-              eyebrow="3 Easy Steps"
-              title="How Logikchain Works"
-              summary="Fresh morning trucks connect wholesale hubs directly to your village kirana shop so families get fair prices."
-              points={[
-                { heading: "1. See Today's Truck List", detail: "Regional suppliers load staples onto scheduled village trucks and share clear daily prices." },
-                { heading: "2. Pay UPI or Cash on Pickup", detail: "Place an order on your phone and receive a simple 6-digit pickup code." },
-                { heading: "3. Help Your Village Shop Grow", detail: "Local kirana shops earn commission on every parcel handed out and can restock using 14-day credit." },
-                { heading: "4. Clear Cash Codes", detail: "Every cash rupee between buyer, shopkeeper, driver, and hub uses an OTP code so accounts stay 100% clean." },
-              ]}
-            />
-          }
-        />
-        <Route
-          path="/merchants"
-          element={
-            <PublicInfoPage
-              eyebrow="Village Pickup Shops"
-              title="Earn More as a Pickup Shop"
-              summary="Turn your village kirana store into a trusted Logikchain pickup point with extra buyer footfall and 14-day stock credit."
-              points={[
-                { heading: "14-Day Stock Credit", detail: "Order rice, oil, and groceries on credit directly from wholesale suppliers as you repay on time." },
-                { heading: "Easy Customer Handovers", detail: "Check the buyer's 6-digit pickup code on your screen and earn a fee on every delivered bag." },
-              ]}
-            />
-          }
-        />
-        <Route
-          path="/suppliers"
-          element={
-            <PublicInfoPage
-              eyebrow="Wholesale Hubs"
-              title="Supply Villages on Schedule"
-              summary="Run scheduled multi-village truck routes, manage shop credit safely, and reconcile cash without paperwork."
-              points={[
-                { heading: "Scheduled Village Trucks", detail: "Load trucks with exact stock quantities, check the departure list, and follow every stop live." },
-                { heading: "Clean Daily Books", detail: "Every UPI payment, cash settlement, driver payout, and GST/TDS record balances automatically." },
-              ]}
-            />
-          }
-        />
-        <Route
-          path="/drivers"
-          element={
-            <PublicInfoPage
-              eyebrow="Truck Drivers"
-              title="Drive Daily Village Routes"
-              summary="Follow clear village stop lists, hand over parcels with simple OTP checks, and receive fast bank payouts."
-              points={[
-                { heading: "Official Driver Mobile App", detail: "Turn-by-turn stops, parcel delivery checks, and offline trip saving run smoothly on Android." },
-                { heading: "Transparent Trip Earnings", detail: "Track your base trip pay, per-km earnings, and cash custody ceiling before claiming instant bank payout." },
-              ]}
-            />
-          }
-        />
+        <Route path="/how-it-works" element={<Navigate to="/#how-it-works" replace />} />
+        <Route path="/merchants" element={<MerchantInfoPage />} />
+        <Route path="/suppliers" element={<SupplierQualificationPage />} />
+        <Route path="/drivers" element={<DriverInfoPage />} />
         <Route path="/riders" element={<Navigate to="/drivers" replace />} />
         <Route path="/status" element={<StatusAndMicroservicesPage mode="status" />} />
         <Route path="/microservices" element={<StatusAndMicroservicesPage mode="microservices" />} />
@@ -171,12 +132,12 @@ export function App() {
           path="/download"
           element={
             <PublicInfoPage
-              eyebrow="Install Clients"
-              title="PWA & Android App"
-              summary="Install Logikchain as a lightweight PWA on any device, or use the Android app for driver operations."
+              eyebrow="Web App"
+              title="Install Logikchain Web App"
+              summary="Logikchain runs as a single lightweight Web App PWA on desktop and mobile browsers — no separate native app required."
               points={[
-                { heading: "Single-Build PWA", detail: "Use your browser's Add to Home Screen prompt for instant offline-ready shell access." },
-                { heading: "Driver Android APK", detail: "Required for active gig execution, background location, and custody close." },
+                { heading: "Desktop & Mobile Browser", detail: "Use your browser's Add to Home Screen option for quick access across all roles." },
+                { heading: "Same Experience Everywhere", detail: "Suppliers, Merchants, Drivers, and Buyers all share one consistent Web App." },
               ]}
             />
           }
@@ -240,11 +201,13 @@ export function App() {
 
         {/* Auth & Shared Account Routes */}
         <Route path="/login" element={<LoginPage />} />
-        <Route path="/signup" element={<Navigate to="/login" replace />} />
+        <Route path="/signup/supplier" element={<SupplierSignupPage />} />
+        <Route path="/signup" element={<Navigate to="/suppliers" replace />} />
         <Route path="/unauthorized" element={<UnauthorizedPage />} />
         <Route path="/profile" element={<AccountGuard><ProfilePage /></AccountGuard>} />
         <Route path="/alerts" element={<AccountGuard><NotificationsPage /></AccountGuard>} />
         <Route path="/notifications" element={<Navigate to="/alerts" replace />} />
+        <Route path="/notifications/preferences" element={<AccountGuard><NotificationPreferencesPage /></AccountGuard>} />
         <Route path="/help" element={<Navigate to="/contact" replace />} />
 
         {/* Shared Flat Role Routes */}
@@ -313,7 +276,10 @@ export function App() {
         <Route path="/users" element={<Guard app="support"><SupportUsersPage /></Guard>} />
         <Route path="/cash" element={<Guard app="support"><SupportCashPage /></Guard>} />
         <Route path="/config" element={<Guard app="support"><SupportConfigPage /></Guard>} />
+        <Route path="/plans" element={<Guard app="support"><SupportPlansPage /></Guard>} />
+        <Route path="/categories" element={<Guard app="support"><SupportCategoriesPage /></Guard>} />
         <Route path="/audit" element={<Guard app="support"><SupportAuditPage /></Guard>} />
+        <Route path="/support/notifications" element={<Guard app="support"><SupportNotificationsPage /></Guard>} />
 
         {/* Legacy Prefix Redirects */}
         <Route path="/m" element={<Navigate to="/gigs" replace />} />

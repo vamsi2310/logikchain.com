@@ -104,7 +104,7 @@ while ($jobs.Count -gt 0) {
     if ($finished) {
         Write-Host "`n--- Output from $($finished.Name) ---" -ForegroundColor Gray
         try {
-            Receive-Job -Job $finished -ErrorAction Stop
+            Receive-Job -Job $finished
             if ($finished.State -eq 'Failed') {
                 $failures += $finished.Name
             }
