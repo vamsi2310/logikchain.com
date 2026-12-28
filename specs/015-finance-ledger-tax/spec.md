@@ -9,7 +9,7 @@
 
 ## Ownership & Boundaries
 
-- **Owns**: Double-entry journal entries (zero-sum invariant, integer minor units), `ReconciliationRuns`, `ReconciliationExceptions`, `AccountingPeriods`, and TDS (194C/194O) reporting
+- **Owns**: Double-entry journal entries (zero-sum invariant, integer minor units), `ReconciliationRuns`, `ReconciliationExceptions`, `AccountingPeriods`, commodity GST `TaxProfiles` *(moved from `002-platform-config` per 2026-12-28 decision)*, and TDS (194C/194O) reporting
 - **Backend Service**: `finance-service` (`:4009`)
 - **Affected Portals**: Support / Finance Officer, Supplier (read-only dashboard)
 - **Dependencies**: `003-audit-governance`, `010-payments-refunds`, `011-cash-custody`, `013-payouts-beneficiaries`, `014-subscriptions-billing`
