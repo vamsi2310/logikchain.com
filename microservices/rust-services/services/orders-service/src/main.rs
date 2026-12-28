@@ -7,7 +7,10 @@ use axum::{
 };
 use chrono::Utc;
 use logikchain_common::{
-    ensure_outbox_schema, init_sqlite_pool, insert_outbox_event, DbPool, OutboxEvent, OutboxWorker,
+    build_sync_status_json, ensure_outbox_schema, ensure_sync_meta_schema, init_sqlite_pool,
+    insert_outbox_event, is_delete_change, record_inbound_delete, record_inbound_upsert,
+    record_reconcile_run, record_sync_error, BridgeClient, DbPool, InboundSyncPayload,
+    OutboxEvent, OutboxWorker, SyncCapabilities,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -21,6 +24,7 @@ struct AppState {
     pool: DbPool,
     outbox_worker: Arc<OutboxWorker>,
     service_name: String,
+    bridge_url: String,
 }
 
 fn enqueue_outbox(
@@ -121,6 +125,7 @@ async fn main() -> anyhow::Result<()> {
     {
         let conn = pool.get()?;
         ensure_outbox_schema(&conn)?;
+        ensure_sync_meta_schema(&conn)?;
         conn.execute_batch(
             "
             CREATE TABLE IF NOT EXISTS orders (
@@ -234,7 +239,7 @@ async fn main() -> anyhow::Result<()> {
     // Launch the transactional outbox background worker
     let outbox_worker = Arc::new(OutboxWorker::new(
         pool.clone(),
-        bridge_url,
+        bridge_url.clone(),
         sync_interval_ms,
         50,
     ));
@@ -244,7 +249,31 @@ async fn main() -> anyhow::Result<()> {
         pool,
         outbox_worker,
         service_name,
+        bridge_url,
     };
+
+    let startup_state = state.clone();
+    tokio::spawn(async move {
+        for attempt in 0..3 {
+            match reconcile_orders_from_firestore(&startup_state).await {
+                Ok((upserted, deleted, remote_count)) => {
+                    info!(
+                        upserted,
+                        deleted,
+                        remote_count,
+                        "Startup Firestore -> SQLite Orders reconciliation completed"
+                    );
+                    break;
+                }
+                Err(e) => {
+                    tracing::warn!(attempt, error = %e, "Startup Orders reconciliation attempt failed");
+                    if attempt < 2 {
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    }
+                }
+            }
+        }
+    });
 
     let app = Router::new()
         .route("/health", get(health_check))
@@ -269,6 +298,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/merchant/retail-orders/:order_id/resend-otp", post(resend_retail_order_otp))
         .route("/v1/merchant/retail-orders/:order_id/complete-pickup", post(complete_retail_order_pickup))
         .route("/internal/sync-inbound", post(handle_inbound_sync))
+        .route("/internal/reconcile", post(handle_reconcile))
         .layer(CorsLayer::permissive())
         .with_state(state);
 
@@ -294,27 +324,18 @@ async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
         "service": state.service_name,
         "runtime": "rust-axum",
         "timestamp": Utc::now().to_rfc3339(),
-        "database": db_status
+        "database": db_status,
+        "sync": build_sync_status_json(&state.pool, SyncCapabilities::FULL_V2, true)
     }))
 }
 
 async fn sync_status(State(state): State<AppState>) -> impl IntoResponse {
-    let pending_count: i64 = match state.pool.get() {
-        Ok(conn) => conn
-            .query_row(
-                "SELECT COUNT(*) FROM outbox_events WHERE synced_at IS NULL",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or(0),
-        Err(_) => 0,
-    };
-
-    Json(json!({
-        "service": state.service_name,
-        "pendingOutbox": pending_count,
-        "timestamp": Utc::now().to_rfc3339()
-    }))
+    let mut payload = build_sync_status_json(&state.pool, SyncCapabilities::FULL_V2, true);
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("service".to_string(), json!(state.service_name));
+        obj.insert("timestamp".to_string(), json!(Utc::now().to_rfc3339()));
+    }
+    Json(payload)
 }
 
 async fn sync_trigger(State(state): State<AppState>) -> impl IntoResponse {
@@ -790,15 +811,214 @@ async fn list_orders(
     (StatusCode::OK, Json(json!(list)))
 }
 
+fn upsert_order_from_firestore(
+    conn: &rusqlite::Connection,
+    doc_id: &str,
+    data: &serde_json::Value,
+) -> Result<(), rusqlite::Error> {
+    let order_id = data
+        .get("orderId")
+        .or_else(|| data.get("order_id"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(doc_id);
+    let buyer_id = data
+        .get("buyerId")
+        .or_else(|| data.get("buyer_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let merchant_id = data
+        .get("merchantId")
+        .or_else(|| data.get("merchant_id"))
+        .and_then(|v| v.as_str());
+    let supplier_id = data
+        .get("supplierId")
+        .or_else(|| data.get("supplier_id"))
+        .and_then(|v| v.as_str());
+    let gig_id = data
+        .get("gigId")
+        .or_else(|| data.get("gig_id"))
+        .and_then(|v| v.as_str());
+    let status = data
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("placed");
+    let payment_type = data
+        .get("paymentType")
+        .or_else(|| data.get("payment_type"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("online");
+    let payment_status = data
+        .get("paymentStatus")
+        .or_else(|| data.get("payment_status"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(if payment_type == "online" { "paid" } else { "unpaid" });
+    let handover_otp = data
+        .get("handoverOtp")
+        .or_else(|| data.get("handover_otp"))
+        .and_then(|v| v.as_str());
+    let fulfillment_mode = data
+        .get("fulfillmentMode")
+        .or_else(|| data.get("fulfillment_mode"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("merchant_pickup");
+    let total_amount = data
+        .get("totalAmount")
+        .or_else(|| data.get("total_amount"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let items_str = data
+        .get("items")
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "[]".to_string());
+    let addr_str = data
+        .get("deliveryAddress")
+        .or_else(|| data.get("delivery_address"))
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "{}".to_string());
+    let captured_at = data
+        .get("capturedAt")
+        .or_else(|| data.get("captured_at"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| Utc::now().to_rfc3339());
+    let now_str = Utc::now().to_rfc3339();
+
+    conn.execute(
+        "INSERT INTO orders (
+            order_id, buyer_id, merchant_id, supplier_id, gig_id,
+            status, payment_type, payment_status, handover_otp, fulfillment_mode,
+            total_amount, items, delivery_address, captured_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+         ON CONFLICT(order_id) DO UPDATE SET
+            buyer_id = CASE WHEN excluded.buyer_id != '' THEN excluded.buyer_id ELSE orders.buyer_id END,
+            merchant_id = COALESCE(excluded.merchant_id, orders.merchant_id),
+            supplier_id = COALESCE(excluded.supplier_id, orders.supplier_id),
+            gig_id = COALESCE(excluded.gig_id, orders.gig_id),
+            status = excluded.status,
+            payment_type = excluded.payment_type,
+            payment_status = COALESCE(excluded.payment_status, orders.payment_status),
+            handover_otp = COALESCE(excluded.handover_otp, orders.handover_otp),
+            total_amount = excluded.total_amount,
+            items = excluded.items,
+            delivery_address = excluded.delivery_address,
+            updated_at = excluded.updated_at",
+        rusqlite::params![
+            order_id,
+            buyer_id,
+            merchant_id,
+            supplier_id,
+            gig_id,
+            status,
+            payment_type,
+            payment_status,
+            handover_otp,
+            fulfillment_mode,
+            total_amount,
+            items_str,
+            addr_str,
+            captured_at,
+            now_str,
+        ],
+    )?;
+    Ok(())
+}
+
+async fn reconcile_orders_from_firestore(state: &AppState) -> Result<(usize, usize, usize), String> {
+    let client = BridgeClient::new(state.bridge_url.clone());
+    let remote_docs = client.get_collection("Orders", 500).await?;
+    let remote_count = remote_docs.len();
+    let mut remote_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    let conn = state.pool.get().map_err(|e| e.to_string())?;
+    let mut upserted: usize = 0;
+    for doc in &remote_docs {
+        let doc_id = doc
+            .get("id")
+            .or_else(|| doc.get("orderId"))
+            .or_else(|| doc.get("order_id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if doc_id.is_empty() {
+            continue;
+        }
+        remote_ids.insert(doc_id.to_string());
+        if upsert_order_from_firestore(&conn, doc_id, doc).is_ok() {
+            upserted += 1;
+        } else {
+            record_sync_error(&conn);
+        }
+    }
+
+    // Prune local rows deleted in Firestore, preserving rows with unsynced pending outbox events
+    let pending_ids: std::collections::HashSet<String> = conn
+        .prepare("SELECT aggregate_id FROM outbox_events WHERE firestore_collection = 'Orders' AND synced_at IS NULL")
+        .ok()
+        .and_then(|mut stmt| {
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .ok()
+                .map(|rows| rows.flatten().collect())
+        })
+        .unwrap_or_default();
+
+    let local_ids: Vec<String> = conn
+        .prepare("SELECT order_id FROM orders")
+        .ok()
+        .and_then(|mut stmt| {
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .ok()
+                .map(|rows| rows.flatten().collect())
+        })
+        .unwrap_or_default();
+
+    let mut deleted: usize = 0;
+    for local_id in local_ids {
+        if !remote_ids.contains(&local_id) && !pending_ids.contains(&local_id) {
+            if conn.execute("DELETE FROM orders WHERE order_id = ?1", rusqlite::params![local_id]).is_ok() {
+                deleted += 1;
+            }
+        }
+    }
+
+    record_reconcile_run(&conn);
+    Ok((upserted, deleted, remote_count))
+}
+
+async fn handle_reconcile(State(state): State<AppState>) -> impl IntoResponse {
+    match reconcile_orders_from_firestore(&state).await {
+        Ok((upserted, deleted, remote_count)) => (
+            StatusCode::OK,
+            Json(json!({
+                "reconciled": true,
+                "service": state.service_name,
+                "collection": "Orders",
+                "remoteCount": remote_count,
+                "upserted": upserted,
+                "deleted": deleted,
+                "timestamp": Utc::now().to_rfc3339(),
+            })),
+        ),
+        Err(e) => {
+            if let Ok(conn) = state.pool.get() {
+                record_sync_error(&conn);
+            }
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "reconciled": false, "error": e })),
+            )
+        }
+    }
+}
+
 async fn handle_inbound_sync(
     State(state): State<AppState>,
-    Json(payload): Json<InboundSyncRequest>,
+    Json(payload): Json<InboundSyncPayload>,
 ) -> impl IntoResponse {
     info!(
         doc_id = %payload.id,
         collection = %payload.collection,
         change_type = %payload.change_type,
-        "Applying inbound mutation from Firebase Bridge into local SQLite"
+        "Applying inbound mutation (Sync Contract v2) from Firebase Bridge into local SQLite"
     );
 
     let conn = match state.pool.get() {
@@ -811,18 +1031,42 @@ async fn handle_inbound_sync(
         }
     };
 
-    // If change is on an Order document, upsert into SQLite
     if payload.collection == "Orders" {
-        let status = payload
-            .data
-            .get("status")
-            .and_then(|v| v.as_str())
-            .unwrap_or("UPDATED");
+        if is_delete_change(&payload.change_type) {
+            match conn.execute("DELETE FROM orders WHERE order_id = ?1", rusqlite::params![payload.id]) {
+                Ok(rows) => {
+                    record_inbound_delete(&conn);
+                    return (
+                        StatusCode::OK,
+                        Json(json!({ "status": "deleted", "id": payload.id, "affected": rows })),
+                    );
+                }
+                Err(e) => {
+                    record_sync_error(&conn);
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": "Delete failed", "details": e.to_string() })),
+                    );
+                }
+            }
+        }
 
-        let _ = conn.execute(
-            "UPDATE orders SET status = ?1, updated_at = datetime('now') WHERE order_id = ?2",
-            rusqlite::params![status, payload.id],
-        );
+        match upsert_order_from_firestore(&conn, &payload.id, &payload.data) {
+            Ok(_) => {
+                record_inbound_upsert(&conn);
+                return (
+                    StatusCode::OK,
+                    Json(json!({ "status": "upserted", "id": payload.id })),
+                );
+            }
+            Err(e) => {
+                record_sync_error(&conn);
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "Upsert failed", "details": e.to_string() })),
+                );
+            }
+        }
     }
 
     (StatusCode::OK, Json(json!({ "status": "acknowledged", "id": payload.id })))

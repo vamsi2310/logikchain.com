@@ -16,7 +16,7 @@ import {
   XCircle,
 } from "@phosphor-icons/react";
 import { WorkspaceLayout, type NavItem } from "@/ui/Layout";
-import { Badge, Button, Card, EmptyState, ErrorBanner, Input, Select, StatTile } from "@/ui/primitives";
+import { Badge, Button, Card, EmptyState, ErrorBanner, Input, Modal, Select, StatTile } from "@/ui/primitives";
 import { formatMoney, formatPickupCode, newIdempotencyKey } from "@/format";
 import { useToast } from "@/state/toast";
 import { useSession } from "@/state/session";
@@ -127,7 +127,20 @@ async function loadNormalizedBuyerSkus(): Promise<ApiSku[]> {
   ]);
   for (const row of [...fsRes.rows, ...((apiRes.products || []) as unknown as Record<string, unknown>[])]) {
     const sku = normalizeBuyerSku(row);
-    if (sku.skuId) bySku.set(sku.skuId, sku);
+    if (!sku.skuId) continue;
+    const prev = bySku.get(sku.skuId);
+    if (!prev) {
+      bySku.set(sku.skuId, sku);
+      continue;
+    }
+    bySku.set(sku.skuId, {
+      ...prev,
+      ...sku,
+      supplierId: sku.supplierId || prev.supplierId,
+      priceInr: sku.priceInr > 0 ? sku.priceInr : prev.priceInr,
+      mrpInr: sku.mrpInr > 0 ? sku.mrpInr : prev.mrpInr,
+      wholesaleInr: sku.wholesaleInr > 0 ? sku.wholesaleInr : prev.wholesaleInr,
+    });
   }
   return Array.from(bySku.values());
 }
@@ -992,6 +1005,8 @@ export function BuyerOrderDetailPage() {
   const [busy, setBusy] = useState(false);
   const [issueReason, setIssueReason] = useState("");
   const [refundReq, setRefundReq] = useState("");
+  const [cancelModalOpen, setCancelModalOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
 
   const loadOrder = useCallback(async () => {
     if (!orderId) return;
@@ -1061,7 +1076,11 @@ export function BuyerOrderDetailPage() {
     if (!order) return;
     setBusy(true);
     try {
-      await rustApi.cancelOrder(order.order_id, { reason: "Cancelled/declined by buyer in Web App" });
+      await rustApi.cancelOrder(order.order_id, {
+        reason: cancelReason.trim() || "Cancelled/declined by buyer in Web App",
+      });
+      setCancelModalOpen(false);
+      setCancelReason("");
       await loadOrder();
       push(
         "Order cancelled. Pre-dispatch stock is restored; post-arrival declines are flagged for Merchant/Supplier return reconciliation.",
@@ -1178,7 +1197,7 @@ export function BuyerOrderDetailPage() {
               </Button>
             )}
             {!isTerminal && (
-              <Button variant="danger" className="min-h-[44px]" loading={busy} onClick={() => void handleCancel()}>
+              <Button variant="danger" className="min-h-[44px]" disabled={busy} onClick={() => setCancelModalOpen(true)}>
                 <XCircle size={16} />
                 Cancel / Decline Order
               </Button>
@@ -1228,6 +1247,50 @@ export function BuyerOrderDetailPage() {
           )}
         </Card>
       </div>
+
+      <Modal
+        open={cancelModalOpen}
+        title="Confirm Order Cancellation"
+        subtitle={`Order ${order.order_id} · ${formatMoney(order.total_amount)}`}
+        onClose={() => {
+          if (!busy) setCancelModalOpen(false);
+        }}
+      >
+        <div className="space-y-4">
+          <ErrorBanner
+            tone="danger"
+            title="This action cannot be undone"
+            message={`Once cancelled, order ${order.order_id} (${formatMoney(order.total_amount)}) is permanently closed and cannot be reopened. Pre-dispatch stock will be restored; post-arrival declines are flagged for Merchant/Supplier return reconciliation.`}
+          />
+          <Input
+            label="Reason (optional)"
+            placeholder="e.g., Changed my mind, ordered by mistake..."
+            value={cancelReason}
+            onChange={(e) => setCancelReason(e.target.value)}
+          />
+          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
+            <Button
+              type="button"
+              variant="secondary"
+              className="min-h-[44px]"
+              disabled={busy}
+              onClick={() => setCancelModalOpen(false)}
+            >
+              Keep Order
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              className="min-h-[44px]"
+              loading={busy}
+              onClick={() => void handleCancel()}
+            >
+              <XCircle size={16} />
+              Yes, Cancel Order
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </WorkspaceLayout>
   );
 }

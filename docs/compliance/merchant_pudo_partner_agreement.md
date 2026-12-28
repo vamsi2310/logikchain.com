@@ -4,6 +4,8 @@
 **Effective Date**: October 2026  
 **Governing Standard**: Logikchain Rural Logistics Network (FEAT-10.06)  
 **Parties**: Logikchain Platform, Registered Regional Supplier, Partner Kirana Merchant  
+**Intended Audience**: Merchant, Supplier, Support  
+**Owning Specs**: `specs/009-retail-orders`, `specs/011-cash-custody`  
 
 ---
 

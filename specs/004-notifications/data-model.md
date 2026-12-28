@@ -1,4 +1,4 @@
-# Data Model: Multi-Channel Notifications (`008-notifications`)
+# Data Model: Multi-Channel Notifications (`004-notifications`)
 
 All collections live directly in **Cloud Firestore** (sole system of record — zero interim SQLite tables).
 

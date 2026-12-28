@@ -1,6 +1,6 @@
 # Tasks: Multi-Channel Notifications, Channel Controls & Mass Campaigns
 
-**Input**: Design documents from `/specs/008-notifications/`
+**Input**: Design documents from `/specs/004-notifications/`
 **Prerequisites**: [plan.md](./plan.md), [spec.md](./spec.md), [research.md](./research.md), [data-model.md](./data-model.md), [contracts/notifications-api.md](./contracts/notifications-api.md)
 
 **Organization**: Tasks are grouped by user story (`US1`–`US5`), starting with **Cloud Firestore schema/rules setup** (no interim SQLite tables for notifications/preferences/channel config/campaigns per Constitution Principle V).

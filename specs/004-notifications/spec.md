@@ -1,12 +1,12 @@
 # Feature Specification: Multi-Channel Notifications, Channel Controls & Mass Campaigns
 
-**Feature Branch**: `008-notifications`
+**Feature Branch**: `004-notifications`
 
 **Created**: 2026-12-23
 
 **Status**: Draft
 
-**Input**: User description: "Multi-Channel Notifications, Channel Controls & Mass Campaigns (008-notifications) for the Logikchain Web PWA (app/). Scope strictly to notifications, alerting, messaging channels, engagement tracking, user preferences, and Support-managed broadcast campaigns (authentication and profile editing live in 007-shared-authentication)."
+**Input**: User description: "Multi-Channel Notifications, Channel Controls & Mass Campaigns (formerly `008-notifications`; renumbered to align with domain-capability taxonomy) for the Logikchain Web PWA (app/). Scope strictly to notifications, alerting, messaging channels, engagement tracking, user preferences, and Support-managed broadcast campaigns (authentication and profile editing live in 007-shared-authentication)."
 
 ## Clarifications
 
@@ -150,6 +150,6 @@ As any authenticated user, I want to manage my personal notification channel pre
 ## Assumptions
 
 - **Single Client Platform**: Web PWA (`app/`) only; native Android and iOS apps are out of scope per `.specify/memory/constitution.md` v2.1.0.
-- **Auth & Profile Separation**: Authentication, session management, role/status lifecycle, and self-service profile editing are governed by `007-shared-authentication`.
+- **Auth & Profile Separation**: Authentication, session management, role/status lifecycle, and self-service profile editing are governed by `001-identity-access` (archived baseline: `_archive/007-shared-authentication`).
 - **OTP Privacy**: Sensitive one-time codes (like **Pickup OTP**) are masked or omitted from broad campaign/audit log displays so **Support** cannot harvest active pickup codes from notification histories.
-- **Existing Dependencies**: Consumes events and user/geography metadata from `002-support-agent-portal`, `003-supplier-portal`, `004-driver-portal`, `005-merchant-portal`, `006-buyer-portal`, and `007-shared-authentication`.
+- **Existing Dependencies**: Consumes events and user/geography metadata from `001-identity-access`, `002-platform-config`, `007-gig-lifecycle`, `008-wholesale-orders`, and `009-retail-orders` (archived baselines: `_archive/002-support-agent-portal`, `_archive/003-supplier-portal`, `_archive/004-driver-portal`, `_archive/005-merchant-portal`, `_archive/006-buyer-portal`, `_archive/007-shared-authentication`).

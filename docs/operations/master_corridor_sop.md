@@ -3,6 +3,8 @@
 **Document ID**: `DOC-10.07.01`  
 **Effective Date**: October 2026  
 **Governing Standard**: FEAT-10.07 (Master Route Corridors, Supplier Route Oversight & Unified Deletion Policy)  
+**Intended Audience**: Support, Supplier  
+**Owning Spec**: `specs/006-routes-schedules`  
 
 ---
 

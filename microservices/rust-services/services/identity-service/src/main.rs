@@ -7,9 +7,12 @@ use axum::{
 };
 use chrono::Utc;
 use logikchain_common::{
-    build_audit_entry, ensure_outbox_schema, ensure_supplier_scope, init_sqlite_pool,
-    insert_outbox_event, require_supplier_session, require_support_session, AuditEntryInput,
-    BridgeClient, DbPool, OutboxEvent, OutboxWorker, SupportAgentSession,
+    build_audit_entry, build_sync_status_json, ensure_outbox_schema, ensure_supplier_scope,
+    ensure_sync_meta_schema, init_sqlite_pool, insert_outbox_event, is_delete_change,
+    record_inbound_delete, record_inbound_upsert, record_reconcile_run, record_sync_error,
+    require_supplier_session, require_support_session, trigger_response_json, AuditEntryInput,
+    BridgeClient, DbPool, InboundSyncPayload, OutboxEvent, OutboxWorker, SupportAgentSession,
+    SyncCapabilities,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1590,30 +1593,23 @@ async fn handle_health(State(state): State<AppState>) -> impl IntoResponse {
             "target": "Firebase Auth & Firestore via Bridge",
             "collection": "UserProfiles"
         },
+        "sync": build_sync_status_json(&state.pool, SyncCapabilities::FULL_V2, true),
         "timestamp": Utc::now().to_rfc3339()
     }))
 }
 
 async fn handle_sync_status(State(state): State<AppState>) -> impl IntoResponse {
-    let pending: i64 = match state.pool.get() {
-        Ok(conn) => conn
-            .query_row(
-                "SELECT COUNT(*) FROM outbox_events WHERE synced_at IS NULL",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or(0),
-        Err(_) => 0,
-    };
-    Json(json!({ "pendingEvents": pending }))
+    let mut payload = build_sync_status_json(&state.pool, SyncCapabilities::FULL_V2, true);
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("service".to_string(), json!(state.service_name));
+        obj.insert("timestamp".to_string(), json!(Utc::now().to_rfc3339()));
+    }
+    Json(payload)
 }
 
 async fn handle_sync_trigger(State(state): State<AppState>) -> impl IntoResponse {
     match state.outbox_worker.flush_batch().await {
-        Ok(count) => (
-            StatusCode::OK,
-            Json(json!({ "triggered": true, "syncedOutbox": count })),
-        ),
+        Ok(count) => (StatusCode::OK, Json(trigger_response_json(count))),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "triggered": false, "error": e.to_string() })),
@@ -1621,36 +1617,101 @@ async fn handle_sync_trigger(State(state): State<AppState>) -> impl IntoResponse
     }
 }
 
+fn upsert_user_profile_from_firestore(
+    conn: &rusqlite::Connection,
+    doc_id: &str,
+    data: &serde_json::Value,
+) -> Result<(), rusqlite::Error> {
+    let uid = data
+        .get("user_id")
+        .or_else(|| data.get("uid"))
+        .or_else(|| data.get("id"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(doc_id);
+    let phone = data.get("phone_number").or_else(|| data.get("phone")).and_then(|v| v.as_str());
+    let name = data.get("display_name").or_else(|| data.get("name")).and_then(|v| v.as_str()).unwrap_or("Logikchain User");
+    let role = data.get("role").and_then(|v| v.as_str()).unwrap_or("buyer");
+    let status = data.get("status").and_then(|v| v.as_str()).unwrap_or("active");
+    let village = data.get("village_id").or_else(|| data.get("villageId")).and_then(|v| v.as_str());
+    let kyc = data.get("kyc_status").or_else(|| data.get("kycStatus")).and_then(|v| v.as_str()).unwrap_or("pending");
+    conn.execute(
+        "INSERT INTO user_profiles (user_id, phone_number, display_name, role, status, village_id, kyc_status, setup_incomplete, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, datetime('now'))
+         ON CONFLICT(user_id) DO UPDATE SET
+           phone_number = COALESCE(excluded.phone_number, user_profiles.phone_number),
+           display_name = excluded.display_name,
+           role = excluded.role,
+           status = excluded.status,
+           village_id = COALESCE(excluded.village_id, user_profiles.village_id),
+           kyc_status = excluded.kyc_status,
+           updated_at = datetime('now')",
+        rusqlite::params![uid, phone, name, role, status, village, kyc],
+    )?;
+    Ok(())
+}
+
+async fn reconcile_users_from_firestore(state: &AppState) -> Result<(usize, usize, usize), String> {
+    let client = BridgeClient::new(state.bridge_url.clone());
+    let remote_docs = client.get_collection("UserProfiles", 500).await?;
+    let remote_count = remote_docs.len();
+    let mut remote_ids = std::collections::HashSet::new();
+    let conn = state.pool.get().map_err(|e| e.to_string())?;
+    let mut upserted = 0usize;
+    for doc in &remote_docs {
+        let doc_id = doc.get("user_id").or_else(|| doc.get("uid")).or_else(|| doc.get("id")).and_then(|v| v.as_str()).unwrap_or("");
+        if doc_id.is_empty() { continue; }
+        remote_ids.insert(doc_id.to_string());
+        if upsert_user_profile_from_firestore(&conn, doc_id, doc).is_ok() { upserted += 1; } else { record_sync_error(&conn); }
+    }
+    let pending_ids: std::collections::HashSet<String> = conn
+        .prepare("SELECT aggregate_id FROM outbox_events WHERE firestore_collection = 'UserProfiles' AND synced_at IS NULL")
+        .ok().and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0)).ok().map(|rs| rs.flatten().collect())).unwrap_or_default();
+    let local_ids: Vec<String> = conn
+        .prepare("SELECT user_id FROM user_profiles")
+        .ok().and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0)).ok().map(|rs| rs.flatten().collect())).unwrap_or_default();
+    let mut deleted = 0usize;
+    for lid in local_ids {
+        if !remote_ids.contains(&lid) && !pending_ids.contains(&lid) {
+            if conn.execute("DELETE FROM user_profiles WHERE user_id = ?1", rusqlite::params![lid]).is_ok() { deleted += 1; }
+        }
+    }
+    record_reconcile_run(&conn);
+    Ok((upserted, deleted, remote_count))
+}
+
+async fn handle_reconcile(State(state): State<AppState>) -> impl IntoResponse {
+    match reconcile_users_from_firestore(&state).await {
+        Ok((upserted, deleted, remote_count)) => (
+            StatusCode::OK,
+            Json(json!({ "reconciled": true, "service": state.service_name, "collection": "UserProfiles", "remoteCount": remote_count, "upserted": upserted, "deleted": deleted, "timestamp": Utc::now().to_rfc3339() })),
+        ),
+        Err(e) => {
+            if let Ok(conn) = state.pool.get() { record_sync_error(&conn); }
+            (StatusCode::BAD_GATEWAY, Json(json!({ "reconciled": false, "error": e })))
+        }
+    }
+}
+
 async fn handle_inbound_sync(
     State(state): State<AppState>,
-    Json(payload): Json<InboundSyncRequest>,
+    Json(payload): Json<InboundSyncPayload>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    info!(
-        doc_id = %payload.id,
-        collection = %payload.collection,
-        change_type = %payload.change_type,
-        "Received inbound sync event from Firebase Bridge"
-    );
-
+    info!(doc_id = %payload.id, collection = %payload.collection, change_type = %payload.change_type, "Sync v2 inbound event");
     let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let outbox = OutboxEvent {
-        id: Uuid::new_v4().to_string(),
-        service: state.service_name.clone(),
-        aggregate_type: payload.collection.clone(),
-        aggregate_id: payload.id.clone(),
-        operation: payload.change_type.clone(),
-        payload: payload.data.clone(),
-        firestore_collection: payload.collection.clone(),
-        created_at: Utc::now(),
-        synced_at: Some(Utc::now()),
-    };
-    let _ = insert_outbox_event(&conn, &outbox);
-
-    Ok(Json(json!({
-        "acknowledged": true,
-        "id": payload.id,
-        "collection": payload.collection
-    })))
+    if payload.collection == "UserProfiles" {
+        if is_delete_change(&payload.change_type) {
+            let _ = conn.execute("DELETE FROM user_profiles WHERE user_id = ?1", rusqlite::params![payload.id]);
+            record_inbound_delete(&conn);
+            return Ok(Json(json!({ "status": "deleted", "id": payload.id, "collection": payload.collection })));
+        }
+        if upsert_user_profile_from_firestore(&conn, &payload.id, &payload.data).is_ok() {
+            record_inbound_upsert(&conn);
+        } else {
+            record_sync_error(&conn);
+        }
+    }
+    Ok(Json(json!({ "acknowledged": true, "id": payload.id, "collection": payload.collection })))
 }
 
 async fn handle_list_shops(
@@ -2062,6 +2123,7 @@ async fn main() -> anyhow::Result<()> {
     {
         let conn = pool.get()?;
         ensure_outbox_schema(&conn)?;
+        ensure_sync_meta_schema(&conn)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS user_profiles (
                user_id TEXT PRIMARY KEY,
@@ -2107,11 +2169,20 @@ async fn main() -> anyhow::Result<()> {
         http_client,
     };
 
+    let startup_state = state.clone();
+    tokio::spawn(async move {
+        for attempt in 0..3 {
+            if reconcile_users_from_firestore(&startup_state).await.is_ok() { break; }
+            if attempt < 2 { tokio::time::sleep(Duration::from_secs(2)).await; }
+        }
+    });
+
     let app = Router::new()
         .route("/health", get(handle_health))
         .route("/sync/status", get(handle_sync_status))
         .route("/sync/trigger", post(handle_sync_trigger))
         .route("/internal/sync-inbound", post(handle_inbound_sync))
+        .route("/internal/reconcile", post(handle_reconcile))
         .route("/v1/auth/bootstrap", post(handle_bootstrap))
         .route("/v1/auth/otp/check", post(handle_otp_check))
         .route("/v1/auth/otp/attempt", post(handle_otp_attempt))

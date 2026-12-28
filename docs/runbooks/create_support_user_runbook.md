@@ -1,6 +1,7 @@
 # Runbook: Provisioning a Support User Account
 
-**Audience**: Platform Engineering / Operations  
+**Intended Audience**: Chief Engineer  
+**Owning Spec**: `specs/001-identity-access`  
 **Script**: [`microservices/scripts/ops/create-support-user.mjs`](../../microservices/scripts/ops/create-support-user.mjs)  
 **Target Environment**: Firebase (`logikchain-com` or `--project <projectId>`)
 

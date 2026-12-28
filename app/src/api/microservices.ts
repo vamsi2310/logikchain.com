@@ -25,10 +25,21 @@ export interface MicroserviceHealth {
     collection: string;
     status: string;
     isListening: boolean;
+    contractVersion?: string;
+    capabilities?: {
+      inboundUpsert: boolean;
+      inboundDelete: boolean;
+      startupHydration: boolean;
+      reconcileEndpoint: boolean;
+    };
+    pendingOutbox?: number;
     outboxSynced: number;
     storageSynced: number;
     inboundSynced: number;
+    inboundDeletes?: number;
+    reconcileRuns?: number;
     errorsCount: number;
+    lastReconcileAt?: string | null;
     lastSyncAt: string | null;
   };
 }
@@ -282,7 +293,18 @@ function normalizeApiOrder(raw: ApiOrder | Record<string, unknown>): ApiOrder {
 export const rustApi = {
   // Cluster & Sync
   healthServices: () => api.get<ServicesHealthResponse>("/health/services"),
-  triggerServiceSync: (id: string) => api.post<{ triggered: boolean; syncedOutbox: number }>(`/health/services/${encodeURIComponent(id)}/sync`),
+  triggerServiceSync: (id: string) =>
+    api.post<{ triggered: boolean; syncedCount?: number; syncedOutbox?: number }>(`/health/services/${encodeURIComponent(id)}/sync`),
+  reconcileService: (id: string) =>
+    api.post<{
+      reconciled: boolean;
+      service: string;
+      collection?: string;
+      remoteCount?: number;
+      upserted?: number;
+      deleted?: number;
+      timestamp?: string;
+    }>(`/health/services/${encodeURIComponent(id)}/reconcile`),
 
   // Identity (EPIC-01)
   bootstrapAuth: (body: Record<string, unknown>) => api.post("/v1/auth/bootstrap", body),
@@ -450,9 +472,9 @@ export const rustApi = {
   deliverOrderOtp: (id: string, body: Record<string, unknown>) =>
     api.post<{ success: boolean; handoverVerified: boolean; order: ApiOrder }>(`/v1/orders/${encodeURIComponent(id)}:deliver`, body),
   cancelOrder: (id: string, body?: Record<string, unknown>) =>
-    api.post<{ success: boolean; order: ApiOrder; creditNoteNumber?: string | null }>(`/v1/orders/${encodeURIComponent(id)}:cancel`, body || {}),
+    api.post<{ success: boolean; order: ApiOrder; creditNoteNumber?: string | null }>(`/v1/orders/${encodeURIComponent(id)}/cancel`, body || {}),
   initiateReturn: (id: string, body: Record<string, unknown>) =>
-    api.post<{ success: boolean; returnRequest: Record<string, unknown> }>(`/v1/orders/${encodeURIComponent(id)}/returns/initiate`, body),
+    api.post<{ success: boolean; returnRequest: Record<string, unknown> }>(`/v1/orders/${encodeURIComponent(id)}/returns`, body),
   triggerRto: (id: string, body: Record<string, unknown>) =>
     api.post<{ success: boolean; rto: Record<string, unknown> }>(`/v1/orders/${encodeURIComponent(id)}/rto/trigger`, body),
   reassignOrderMerchant: (id: string, body: Record<string, unknown>) =>

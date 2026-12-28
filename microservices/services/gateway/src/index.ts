@@ -291,10 +291,21 @@ app.get('/health/services', async (req, res) => {
             collection: svc.firestoreCollection,
             status: fbStatus,
             isListening: data.sync?.isListening ?? (isOk && svc.id !== 'gateway'),
+            contractVersion: data.sync?.contractVersion || (svc.id === 'gateway' ? 'v2' : 'v1'),
+            capabilities: data.sync?.capabilities || {
+              inboundUpsert: false,
+              inboundDelete: false,
+              startupHydration: false,
+              reconcileEndpoint: false,
+            },
+            pendingOutbox: data.sync?.pendingOutbox ?? 0,
             outboxSynced: data.sync?.totalOutboxSynced ?? 0,
             storageSynced: data.sync?.totalStorageSynced ?? 0,
             inboundSynced: data.sync?.totalInboundSynced ?? 0,
+            inboundDeletes: data.sync?.totalInboundDeletes ?? 0,
+            reconcileRuns: data.sync?.reconcileRuns ?? 0,
             errorsCount: data.sync?.errorsCount ?? 0,
+            lastReconcileAt: data.sync?.lastReconcileAt ?? null,
             lastSyncAt: data.sync?.lastSyncAt ?? null,
           },
         };
@@ -329,10 +340,21 @@ app.get('/health/services', async (req, res) => {
             collection: svc.firestoreCollection,
             status: 'disconnected',
             isListening: false,
+            contractVersion: 'v1',
+            capabilities: {
+              inboundUpsert: false,
+              inboundDelete: false,
+              startupHydration: false,
+              reconcileEndpoint: false,
+            },
+            pendingOutbox: 0,
             outboxSynced: 0,
             storageSynced: 0,
             inboundSynced: 0,
+            inboundDeletes: 0,
+            reconcileRuns: 0,
             errorsCount: 0,
+            lastReconcileAt: null,
             lastSyncAt: null,
             error: 'Service unreachable',
           },
@@ -487,6 +509,27 @@ app.post('/health/services/:id/sync', async (req, res) => {
     return res.status(resp.status).json({ service: id, ...data });
   } catch {
     return res.status(502).json({ error: { code: 'BAD_GATEWAY', message: `Could not trigger sync on ${id}` } });
+  }
+});
+
+// Trigger on-demand Sync Contract v2 Firestore -> SQLite reconcile on a microservice
+app.post('/health/services/:id/reconcile', async (req, res) => {
+  const id = req.params.id as keyof typeof SERVICE_TARGETS;
+  const target = SERVICE_TARGETS[id];
+  if (!target) {
+    return res.status(404).json({ error: { code: 'NOT_FOUND', message: `Unknown service '${req.params.id}'` } });
+  }
+  try {
+    const headers: Record<string, string> = {};
+    const idToken = await getCloudRunIdToken(target);
+    if (idToken) {
+      headers['Authorization'] = `Bearer ${idToken}`;
+    }
+    const resp = await fetch(`${target}/internal/reconcile`, { method: 'POST', headers });
+    const data = await resp.json().catch(() => ({}));
+    return res.status(resp.status).json({ service: id, ...data });
+  } catch {
+    return res.status(502).json({ error: { code: 'BAD_GATEWAY', message: `Could not trigger reconcile on ${id}` } });
   }
 });
 

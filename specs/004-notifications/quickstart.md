@@ -1,4 +1,4 @@
-# Quickstart Validation: Multi-Channel Notifications (`008-notifications`)
+# Quickstart Validation: Multi-Channel Notifications (`004-notifications`)
 
 ## Prerequisites
 - `app/` dev server, `social-connect-service` (`:4012`), `firebase-bridge`, API Gateway, and Cloud Firestore emulator or `dev` project.

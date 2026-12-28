@@ -93,6 +93,7 @@ services:
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: orders-service
+        BUILD_TARGET: orders-service
     container_name: logikchain-orders-service
     restart: unless-stopped
     environment:
@@ -129,6 +130,7 @@ services:
       dockerfile: Dockerfile.rust-service
       args:
         SERVICE_NAME: pamphlet-service
+        BUILD_TARGET: pamphlet-service
     container_name: logikchain-pamphlet-service
     restart: unless-stopped
     environment:

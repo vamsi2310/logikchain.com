@@ -1,10 +1,10 @@
 # Implementation Plan: Multi-Channel Notifications, Channel Controls & Mass Campaigns
 
-**Branch**: `008-notifications` | **Date**: 2026-12-23 | **Spec**: [spec.md](./spec.md)
+**Branch**: `004-notifications` | **Date**: 2026-12-23 | **Spec**: [spec.md](./spec.md)
 
 ## Summary
 
-Replace placeholder chat/notification stubs with a complete, Firebase-native multi-channel notification platform across `app/` and `social-connect-service` (`:4012`) + `firebase-bridge`. Per Constitution Principle V and `008-notifications` FR-002, **Cloud Firestore (Firebase) is the sole system of record**—with **no interim local SQLite tables**—for user preferences, global **Support** channel switches (**WhatsApp**, **SMS**, **Web Push**, **In-App**), **Support** mass notification campaigns (bilingual **English / తెలుగు**, filtered audience preview, direct send/schedule, paused state when a targeted channel is disabled globally, indefinite aggregate metric retention), and per-notification lifecycle/engagement tracking (`queued`, `sent`, `delivered`, `viewed`, `clicked`, `skipped`, `failed`, 30-day user inbox window). Enforce strict dispute privacy (`004`): **Merchant** delivery disputes notify **Supplier** and **Support** only, never **Driver**.
+Replace placeholder chat/notification stubs with a complete, Firebase-native multi-channel notification platform across `app/` and `social-connect-service` (`:4012`) + `firebase-bridge`. Per Constitution Principle V and `004-notifications` FR-002, **Cloud Firestore (Firebase) is the sole system of record**—with **no interim local SQLite tables**—for user preferences, global **Support** channel switches (**WhatsApp**, **SMS**, **Web Push**, **In-App**), **Support** mass notification campaigns (bilingual **English / తెలుగు**, filtered audience preview, direct send/schedule, paused state when a targeted channel is disabled globally, indefinite aggregate metric retention), and per-notification lifecycle/engagement tracking (`queued`, `sent`, `delivered`, `viewed`, `clicked`, `skipped`, `failed`, 30-day user inbox window). Enforce strict dispute privacy (`004`): **Merchant** delivery disputes notify **Supplier** and **Support** only, never **Driver**.
 
 ## Technical Context
 
@@ -43,7 +43,7 @@ Replace placeholder chat/notification stubs with a complete, Firebase-native mul
 ### Documentation (this feature)
 
 ```text
-specs/008-notifications/
+specs/004-notifications/
 ├── spec.md
 ├── plan.md
 ├── research.md

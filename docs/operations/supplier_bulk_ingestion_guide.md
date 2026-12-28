@@ -3,7 +3,8 @@
 **Document ID**: `DOC-10.08.01`  
 **Effective Date**: October 2026  
 **Governing Standard**: FEAT-10.08 (Support Bulk Ingestion & Selective Entity Loader for Supplier Ecosystem Data)  
-**Target Audience**: Platform Support Engineers, Operations Specialists, Supplier Onboarding Leads  
+**Intended Audience**: Support, Supplier  
+**Owning Specs**: `specs/005-catalog-pamphlets`, `specs/001-identity-access`  
 
 ---
 

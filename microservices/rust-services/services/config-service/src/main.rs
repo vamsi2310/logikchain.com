@@ -7,9 +7,10 @@ use axum::{
 };
 use chrono::Utc;
 use logikchain_common::{
-    build_audit_entry, build_supplier_audit_entry, ensure_outbox_schema, init_sqlite_pool,
-    require_supplier_session, require_support_session, AuditEntryInput, BridgeClient, DbPool,
-    OutboxWorker,
+    build_audit_entry, build_supplier_audit_entry, ensure_outbox_schema,
+    firestore_direct_sync_status_json, init_sqlite_pool, require_supplier_session,
+    require_support_session, trigger_response_json, AuditEntryInput, BridgeClient, DbPool,
+    InboundSyncPayload, OutboxWorker,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1108,27 +1109,45 @@ async fn handle_health(State(state): State<AppState>) -> impl IntoResponse {
             "target": "Cloud Firestore via Bridge",
             "collections": ["ProductCategories", "ProductUnits", "GeoHierarchy", "SubscriptionPlans"]
         },
+        "sync": firestore_direct_sync_status_json(),
         "timestamp": Utc::now().to_rfc3339()
     }))
 }
 
 async fn handle_sync_status(State(state): State<AppState>) -> impl IntoResponse {
-    let pending: i64 = match state.pool.get() {
-        Ok(conn) => conn.query_row("SELECT COUNT(*) FROM outbox_events WHERE synced_at IS NULL", [], |r| r.get(0)).unwrap_or(0),
-        Err(_) => 0,
-    };
-    Json(json!({ "pendingEvents": pending }))
+    let mut payload = firestore_direct_sync_status_json();
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("service".to_string(), json!(state.service_name));
+        obj.insert("mode".to_string(), json!("firestore-direct"));
+        obj.insert("timestamp".to_string(), json!(Utc::now().to_rfc3339()));
+    }
+    Json(payload)
 }
 
 async fn handle_sync_trigger(State(state): State<AppState>) -> impl IntoResponse {
     match state.outbox_worker.flush_batch().await {
-        Ok(count) => (StatusCode::OK, Json(json!({ "triggered": true, "syncedOutbox": count }))),
+        Ok(count) => (StatusCode::OK, Json(trigger_response_json(count))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "triggered": false, "error": e.to_string() }))),
     }
 }
 
-async fn handle_inbound_sync(Json(payload): Json<InboundSyncRequest>) -> Result<impl IntoResponse, StatusCode> {
-    Ok(Json(json!({ "success": true, "event": payload.id, "collection": payload.collection })))
+async fn handle_inbound_sync(Json(payload): Json<InboundSyncPayload>) -> Result<impl IntoResponse, StatusCode> {
+    Ok(Json(json!({ "success": true, "mode": "firestore-direct", "event": payload.id, "collection": payload.collection })))
+}
+
+async fn handle_reconcile(State(state): State<AppState>) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "reconciled": true,
+            "mode": "firestore-direct",
+            "service": state.service_name,
+            "remoteCount": 0,
+            "upserted": 0,
+            "deleted": 0,
+            "timestamp": Utc::now().to_rfc3339(),
+        })),
+    )
 }
 
 #[tokio::main]
@@ -1165,6 +1184,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/sync/status", get(handle_sync_status))
         .route("/sync/trigger", post(handle_sync_trigger))
         .route("/internal/sync-inbound", post(handle_inbound_sync))
+        .route("/internal/reconcile", post(handle_reconcile))
         .route("/v1/config/hierarchy", get(handle_get_hierarchy))
         .route("/config/hierarchy", get(handle_get_hierarchy))
         .route("/v1/config/plans", get(handle_list_plans))

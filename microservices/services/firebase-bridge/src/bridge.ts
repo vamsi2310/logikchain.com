@@ -18,12 +18,16 @@ export interface OutboxEventPayload {
 
 export interface BridgeStats {
   mode: 'firebase';
+  syncContractVersion: 'v2';
   totalOutboxProcessed: number;
   totalOutboxSucceeded: number;
   totalOutboxFailed: number;
   lastSyncAt: string | null;
   storageUrlsGenerated: number;
   inboundEventsDispatched: number;
+  inboundDeletesDispatched: number;
+  reconcileRuns: number;
+  watchedCollections: string[];
 }
 
 export class FirebaseBridge {
@@ -38,12 +42,16 @@ export class FirebaseBridge {
 
     this.stats = {
       mode: 'firebase',
+      syncContractVersion: 'v2',
       totalOutboxProcessed: 0,
       totalOutboxSucceeded: 0,
       totalOutboxFailed: 0,
       lastSyncAt: null,
       storageUrlsGenerated: 0,
       inboundEventsDispatched: 0,
+      inboundDeletesDispatched: 0,
+      reconcileRuns: 0,
+      watchedCollections: [],
     };
 
     const adminApp = getFirebaseAdmin();
@@ -289,49 +297,61 @@ export class FirebaseBridge {
     targetServiceUrl: string,
     onMutateFilter?: (docData: any) => boolean
   ): () => void {
-    logger.info({ collection, targetServiceUrl }, 'Initializing Firestore inbound snapshot listener');
+    logger.info({ collection, targetServiceUrl }, 'Initializing Firestore inbound snapshot listener (Sync Contract v2: added/modified/removed)');
+    if (!this.stats.watchedCollections.includes(collection)) {
+      this.stats.watchedCollections.push(collection);
+    }
 
     const unsubscribe = this.firestore.collection(collection).onSnapshot(
       async (snapshot: any) => {
         for (const change of snapshot.docChanges()) {
-          if (change.type === 'added' || change.type === 'modified') {
-            const data = change.doc.data();
-            if (onMutateFilter && !onMutateFilter(data)) {
-              continue;
+          const changeType = change.type as 'added' | 'modified' | 'removed';
+          if (changeType !== 'added' && changeType !== 'modified' && changeType !== 'removed') {
+            continue;
+          }
+
+          const isDelete = changeType === 'removed';
+          const data = isDelete ? {} : (change.doc.data() || {});
+          // Never filter out deletes — removed docs have no metadata for onMutateFilter
+          if (!isDelete && onMutateFilter && !onMutateFilter(data)) {
+            continue;
+          }
+
+          try {
+            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+            const idToken = await this.getCloudRunIdToken(targetServiceUrl);
+            if (idToken) {
+              headers['Authorization'] = `Bearer ${idToken}`;
             }
+            const response = await fetch(`${targetServiceUrl}/internal/sync-inbound`, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                id: change.doc.id,
+                collection,
+                type: changeType,
+                data,
+                dispatchedAt: new Date().toISOString(),
+              }),
+            });
 
-            try {
-              const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-              const idToken = await this.getCloudRunIdToken(targetServiceUrl);
-              if (idToken) {
-                headers['Authorization'] = `Bearer ${idToken}`;
+            if (response.ok) {
+              this.stats.inboundEventsDispatched += 1;
+              if (isDelete) {
+                this.stats.inboundDeletesDispatched += 1;
               }
-              const response = await fetch(`${targetServiceUrl}/internal/sync-inbound`, {
-                method: 'POST',
-                headers,
-                body: JSON.stringify({
-                  id: change.doc.id,
-                  collection,
-                  type: change.type,
-                  data,
-                  dispatchedAt: new Date().toISOString(),
-                }),
-              });
-
-              if (response.ok) {
-                this.stats.inboundEventsDispatched += 1;
-              } else {
-                logger.warn(
-                  { status: response.status, docId: change.doc.id },
-                  'Microservice returned non-200 for inbound sync'
-                );
-              }
-            } catch (dispatchErr: any) {
-              logger.error(
-                { dispatchErr, docId: change.doc.id },
-                'Failed to dispatch inbound mutation to microservice'
+              this.stats.lastSyncAt = new Date().toISOString();
+            } else {
+              logger.warn(
+                { status: response.status, docId: change.doc.id, changeType, collection },
+                'Microservice returned non-200 for inbound sync'
               );
             }
+          } catch (dispatchErr: any) {
+            logger.error(
+              { dispatchErr, docId: change.doc.id, changeType, collection },
+              'Failed to dispatch inbound mutation to microservice'
+            );
           }
         }
       },
@@ -744,6 +764,24 @@ export class FirebaseBridge {
     const updates = { ...data, _updatedAt: new Date().toISOString() };
     await ref.set(updates, { merge: true });
     return { id: ref.id, ...(snap.data() || {}), ...updates };
+  }
+
+  public async triggerReconcile(targetServiceUrl: string): Promise<{ status: number; body: any }> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const idToken = await this.getCloudRunIdToken(targetServiceUrl);
+    if (idToken) {
+      headers['Authorization'] = `Bearer ${idToken}`;
+    }
+    const resp = await fetch(`${targetServiceUrl.replace(/\/+$/, '')}/internal/reconcile`, {
+      method: 'POST',
+      headers,
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (resp.ok) {
+      this.stats.reconcileRuns += 1;
+      this.stats.lastSyncAt = new Date().toISOString();
+    }
+    return { status: resp.status, body };
   }
 
   public async deleteDoc(collectionName: string, docId: string): Promise<boolean> {

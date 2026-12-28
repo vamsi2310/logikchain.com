@@ -1,5 +1,8 @@
 # India Pincode Hierarchy & Boundary Parquet Integration Guide
 
+**Intended Audience**: Chief Engineer  
+**Owning Spec**: `specs/002-platform-config`  
+
 This document specifies the technical architecture, data model, and API integration for the **India Postal Pincode Hierarchy and Polygon Boundaries Dataset** embedded in `config-service`.
 
 ---

@@ -7,8 +7,11 @@ use axum::{
 };
 use chrono::Utc;
 use logikchain_common::{
-    build_supplier_audit_entry, ensure_outbox_schema, ensure_supplier_scope, init_sqlite_pool,
-    insert_outbox_event, require_supplier_session, DbPool, OutboxEvent, OutboxWorker,
+    build_supplier_audit_entry, build_sync_status_json, ensure_outbox_schema,
+    ensure_supplier_scope, ensure_sync_meta_schema, init_sqlite_pool, insert_outbox_event,
+    is_delete_change, record_inbound_delete, record_inbound_upsert, record_reconcile_run,
+    record_sync_error, require_supplier_session, trigger_response_json, BridgeClient, DbPool,
+    InboundSyncPayload, OutboxEvent, OutboxWorker, SyncCapabilities,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -22,6 +25,7 @@ struct AppState {
     pool: DbPool,
     outbox_worker: Arc<OutboxWorker>,
     service_name: String,
+    bridge_url: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -2211,28 +2215,23 @@ async fn handle_health(State(state): State<AppState>) -> impl IntoResponse {
             "target": "Firestore & Storage via Bridge",
             "collection": "Gigs"
         },
+        "sync": build_sync_status_json(&state.pool, SyncCapabilities::FULL_V2, true),
         "timestamp": Utc::now().to_rfc3339()
     }))
 }
 
 async fn handle_sync_status(State(state): State<AppState>) -> impl IntoResponse {
-    let pending: i64 = match state.pool.get() {
-        Ok(conn) => conn.query_row(
-            "SELECT COUNT(*) FROM outbox_events WHERE synced_at IS NULL",
-            [],
-            |r| r.get(0),
-        ).unwrap_or(0),
-        Err(_) => 0,
-    };
-    Json(json!({ "pendingEvents": pending }))
+    let mut payload = build_sync_status_json(&state.pool, SyncCapabilities::FULL_V2, true);
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("service".to_string(), json!(state.service_name));
+        obj.insert("timestamp".to_string(), json!(Utc::now().to_rfc3339()));
+    }
+    Json(payload)
 }
 
 async fn handle_sync_trigger(State(state): State<AppState>) -> impl IntoResponse {
     match state.outbox_worker.flush_batch().await {
-        Ok(count) => (
-            StatusCode::OK,
-            Json(json!({ "triggered": true, "syncedOutbox": count })),
-        ),
+        Ok(count) => (StatusCode::OK, Json(trigger_response_json(count))),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "triggered": false, "error": e.to_string() })),
@@ -2240,36 +2239,133 @@ async fn handle_sync_trigger(State(state): State<AppState>) -> impl IntoResponse
     }
 }
 
+fn upsert_gig_from_firestore(conn: &rusqlite::Connection, doc_id: &str, item: &serde_json::Value) -> Result<(), rusqlite::Error> {
+    let id = item.get("gigId").or_else(|| item.get("id")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(doc_id);
+    let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("Logistics Courier Delivery");
+    let pickup = item.get("pickupLocation").and_then(|v| v.as_str()).unwrap_or("Ongole Depot");
+    let dropoff = item.get("dropoffLocation").and_then(|v| v.as_str()).unwrap_or("Peridepi Village");
+    let status = item.get("status").and_then(|v| v.as_str()).unwrap_or("open");
+    let driver_id = item.get("driverId").or_else(|| item.get("vehicleId")).and_then(|v| v.as_str());
+    let price = item.get("price").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let sup = item.get("supplierId").and_then(|v| v.as_str());
+    let route_id = item.get("routeId").and_then(|v| v.as_str());
+    let pam_id = item.get("pamphletId").and_then(|v| v.as_str());
+    let est_w = item.get("estimatedWeightKg").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let est_v = item.get("estimatedValueInr").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    conn.execute(
+        "INSERT INTO gigs (id, title, pickup_location, dropoff_location, status, driver_id, price, supplier_id, route_id, pamphlet_id, estimated_weight_kg, estimated_value_inr)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           status = excluded.status,
+           driver_id = excluded.driver_id,
+           supplier_id = COALESCE(excluded.supplier_id, gigs.supplier_id),
+           route_id = COALESCE(excluded.route_id, gigs.route_id),
+           pamphlet_id = COALESCE(excluded.pamphlet_id, gigs.pamphlet_id),
+           estimated_weight_kg = excluded.estimated_weight_kg,
+           estimated_value_inr = excluded.estimated_value_inr,
+           updated_at = datetime('now')",
+        rusqlite::params![id, title, pickup, dropoff, status, driver_id, price, sup, route_id, pam_id, est_w, est_v],
+    )?;
+    Ok(())
+}
+
+fn upsert_route_from_firestore(conn: &rusqlite::Connection, doc_id: &str, item: &serde_json::Value) -> Result<(), rusqlite::Error> {
+    let id = item.get("routeId").or_else(|| item.get("id")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(doc_id);
+    let name = item.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+    let sup = item.get("supplierId").and_then(|v| v.as_str());
+    let hub = item.get("hubName").and_then(|v| v.as_str());
+    let stops = item.get("stops").cloned().unwrap_or_else(|| json!([]));
+    let status = item.get("status").and_then(|v| v.as_str()).unwrap_or("active");
+    conn.execute(
+        "INSERT INTO routes (route_id, supplier_id, name, hub_name, stops_json, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(route_id) DO UPDATE SET supplier_id = COALESCE(excluded.supplier_id, routes.supplier_id), name = excluded.name, stops_json = excluded.stops_json, status = excluded.status, updated_at = datetime('now')",
+        rusqlite::params![id, sup, name, hub, stops.to_string(), status],
+    )?;
+    Ok(())
+}
+
+async fn reconcile_gigs_from_firestore(state: &AppState) -> Result<(usize, usize, usize), String> {
+    let client = BridgeClient::new(state.bridge_url.clone());
+    let mut upserted = 0usize;
+    let mut deleted = 0usize;
+    let mut remote_count = 0usize;
+    let conn = state.pool.get().map_err(|e| e.to_string())?;
+
+    if let Ok(items) = client.get_collection("Routes", 500).await {
+        let mut rids = std::collections::HashSet::new();
+        for item in &items {
+            let id = item.get("routeId").or_else(|| item.get("id")).and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() { continue; }
+            rids.insert(id.to_string());
+            if upsert_route_from_firestore(&conn, id, item).is_ok() { upserted += 1; } else { record_sync_error(&conn); }
+        }
+        let pending: std::collections::HashSet<String> = conn.prepare("SELECT aggregate_id FROM outbox_events WHERE firestore_collection = 'Routes' AND synced_at IS NULL").ok().and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0)).ok().map(|rs| rs.flatten().collect())).unwrap_or_default();
+        let locals: Vec<String> = conn.prepare("SELECT route_id FROM routes").ok().and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0)).ok().map(|rs| rs.flatten().collect())).unwrap_or_default();
+        for lid in locals {
+            if !rids.contains(&lid) && !pending.contains(&lid) {
+                if conn.execute("DELETE FROM routes WHERE route_id = ?1", rusqlite::params![lid]).is_ok() { deleted += 1; }
+            }
+        }
+        remote_count += items.len();
+    }
+
+    let gig_items = client.get_collection("Gigs", 500).await?;
+    remote_count += gig_items.len();
+    let mut gids = std::collections::HashSet::new();
+    for item in &gig_items {
+        let id = item.get("gigId").or_else(|| item.get("id")).and_then(|v| v.as_str()).unwrap_or("");
+        if id.is_empty() { continue; }
+        gids.insert(id.to_string());
+        if upsert_gig_from_firestore(&conn, id, item).is_ok() { upserted += 1; } else { record_sync_error(&conn); }
+    }
+    let pending: std::collections::HashSet<String> = conn.prepare("SELECT aggregate_id FROM outbox_events WHERE firestore_collection = 'Gigs' AND synced_at IS NULL").ok().and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0)).ok().map(|rs| rs.flatten().collect())).unwrap_or_default();
+    let locals: Vec<String> = conn.prepare("SELECT id FROM gigs").ok().and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0)).ok().map(|rs| rs.flatten().collect())).unwrap_or_default();
+    for lid in locals {
+        if !gids.contains(&lid) && !pending.contains(&lid) {
+            if conn.execute("DELETE FROM gigs WHERE id = ?1", rusqlite::params![lid]).is_ok() { deleted += 1; }
+        }
+    }
+
+    record_reconcile_run(&conn);
+    Ok((upserted, deleted, remote_count))
+}
+
+async fn handle_reconcile(State(state): State<AppState>) -> impl IntoResponse {
+    match reconcile_gigs_from_firestore(&state).await {
+        Ok((upserted, deleted, remote_count)) => (
+            StatusCode::OK,
+            Json(json!({ "reconciled": true, "service": state.service_name, "collection": "Gigs,Routes", "remoteCount": remote_count, "upserted": upserted, "deleted": deleted, "timestamp": Utc::now().to_rfc3339() })),
+        ),
+        Err(e) => {
+            if let Ok(conn) = state.pool.get() { record_sync_error(&conn); }
+            (StatusCode::BAD_GATEWAY, Json(json!({ "reconciled": false, "error": e })))
+        }
+    }
+}
+
 async fn handle_inbound_sync(
     State(state): State<AppState>,
-    Json(payload): Json<InboundSyncRequest>,
+    Json(payload): Json<InboundSyncPayload>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    info!(
-        doc_id = %payload.id,
-        collection = %payload.collection,
-        change_type = %payload.change_type,
-        "Received inbound sync event from Firebase Bridge"
-    );
-
+    info!(doc_id = %payload.id, collection = %payload.collection, change_type = %payload.change_type, "Sync v2 inbound event");
     let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let outbox = OutboxEvent {
-        id: Uuid::new_v4().to_string(),
-        service: state.service_name.clone(),
-        aggregate_type: payload.collection.clone(),
-        aggregate_id: payload.id.clone(),
-        operation: payload.change_type.clone(),
-        payload: payload.data.clone(),
-        firestore_collection: payload.collection.clone(),
-        created_at: Utc::now(),
-        synced_at: Some(Utc::now()),
-    };
-    let _ = insert_outbox_event(&conn, &outbox);
-
-    Ok(Json(json!({
-        "acknowledged": true,
-        "id": payload.id,
-        "collection": payload.collection
-    })))
+    if payload.collection == "Gigs" {
+        if is_delete_change(&payload.change_type) {
+            let _ = conn.execute("DELETE FROM gigs WHERE id = ?1", rusqlite::params![payload.id]);
+            record_inbound_delete(&conn);
+            return Ok(Json(json!({ "status": "deleted", "id": payload.id, "collection": payload.collection })));
+        }
+        if upsert_gig_from_firestore(&conn, &payload.id, &payload.data).is_ok() { record_inbound_upsert(&conn); } else { record_sync_error(&conn); }
+    } else if payload.collection == "Routes" {
+        if is_delete_change(&payload.change_type) {
+            let _ = conn.execute("DELETE FROM routes WHERE route_id = ?1", rusqlite::params![payload.id]);
+            record_inbound_delete(&conn);
+            return Ok(Json(json!({ "status": "deleted", "id": payload.id, "collection": payload.collection })));
+        }
+        if upsert_route_from_firestore(&conn, &payload.id, &payload.data).is_ok() { record_inbound_upsert(&conn); } else { record_sync_error(&conn); }
+    }
+    Ok(Json(json!({ "acknowledged": true, "id": payload.id, "collection": payload.collection })))
 }
 
 #[tokio::main]
@@ -2297,6 +2393,7 @@ async fn main() -> anyhow::Result<()> {
     {
         let conn = pool.get()?;
         ensure_outbox_schema(&conn)?;
+        ensure_sync_meta_schema(&conn)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS gigs (
                 id TEXT PRIMARY KEY,
@@ -2463,13 +2560,23 @@ async fn main() -> anyhow::Result<()> {
         pool,
         outbox_worker,
         service_name: service_name.clone(),
+        bridge_url,
     };
+
+    let startup_state = state.clone();
+    tokio::spawn(async move {
+        for attempt in 0..3 {
+            if reconcile_gigs_from_firestore(&startup_state).await.is_ok() { break; }
+            if attempt < 2 { tokio::time::sleep(std::time::Duration::from_secs(2)).await; }
+        }
+    });
 
     let app = Router::new()
         .route("/health", get(handle_health))
         .route("/sync/status", get(handle_sync_status))
         .route("/sync/trigger", post(handle_sync_trigger))
         .route("/internal/sync-inbound", post(handle_inbound_sync))
+        .route("/internal/reconcile", post(handle_reconcile))
         
         .route("/v1/routes", get(handle_list_routes).post(handle_create_route))
         .route("/v1/routes/:route_id", put(handle_upsert_route).patch(handle_patch_route))

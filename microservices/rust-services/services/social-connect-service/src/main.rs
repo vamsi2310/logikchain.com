@@ -6,7 +6,10 @@ use axum::{
     Json, Router,
 };
 use chrono::{Duration, Utc};
-use logikchain_common::{auth::require_support_session, BridgeClient};
+use logikchain_common::{
+    auth::require_support_session, firestore_direct_sync_status_json, trigger_response_json,
+    BridgeClient, InboundSyncPayload,
+};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use tower_http::cors::CorsLayer;
@@ -76,8 +79,47 @@ async fn handle_health(State(state): State<AppState>) -> impl IntoResponse {
                 "NotificationCampaigns"
             ]
         },
+        "database": {
+            "engine": "cloud-firestore",
+            "name": "firebase-bridge",
+            "status": "connected"
+        },
+        "sync": firestore_direct_sync_status_json(),
         "timestamp": Utc::now().to_rfc3339()
     }))
+}
+
+async fn handle_sync_status(State(state): State<AppState>) -> impl IntoResponse {
+    let mut payload = firestore_direct_sync_status_json();
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("service".to_string(), json!(state.service_name));
+        obj.insert("mode".to_string(), json!("firestore-direct"));
+        obj.insert("timestamp".to_string(), json!(Utc::now().to_rfc3339()));
+    }
+    Json(payload)
+}
+
+async fn handle_sync_trigger() -> impl IntoResponse {
+    (StatusCode::OK, Json(trigger_response_json(0)))
+}
+
+async fn handle_inbound_sync(Json(payload): Json<InboundSyncPayload>) -> impl IntoResponse {
+    (StatusCode::OK, Json(json!({ "acknowledged": true, "mode": "firestore-direct", "id": payload.id, "collection": payload.collection })))
+}
+
+async fn handle_reconcile(State(state): State<AppState>) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "reconciled": true,
+            "mode": "firestore-direct",
+            "service": state.service_name,
+            "remoteCount": 0,
+            "upserted": 0,
+            "deleted": 0,
+            "timestamp": Utc::now().to_rfc3339(),
+        })),
+    )
 }
 
 async fn handle_list_conversations() -> impl IntoResponse {
@@ -510,6 +552,10 @@ async fn main() -> anyhow::Result<()> {
 
     let app = Router::new()
         .route("/health", get(handle_health))
+        .route("/sync/status", get(handle_sync_status))
+        .route("/sync/trigger", post(handle_sync_trigger))
+        .route("/internal/sync-inbound", post(handle_inbound_sync))
+        .route("/internal/reconcile", post(handle_reconcile))
         .route("/v1/social/conversations", get(handle_list_conversations))
         .route("/social/conversations", get(handle_list_conversations))
         .route("/v1/notifications", get(handle_list_notifications))

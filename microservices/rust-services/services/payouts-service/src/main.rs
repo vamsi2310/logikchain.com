@@ -7,9 +7,12 @@ use axum::{
 };
 use chrono::{Duration, Utc};
 use logikchain_common::{
-    build_audit_entry, build_supplier_audit_entry, ensure_outbox_schema, ensure_supplier_scope,
-    init_sqlite_pool, insert_outbox_event, require_supplier_session, require_support_session,
-    AuditEntryInput, DbPool, OutboxEvent, OutboxWorker,
+    build_audit_entry, build_supplier_audit_entry, build_sync_status_json, ensure_outbox_schema,
+    ensure_supplier_scope, ensure_sync_meta_schema, init_sqlite_pool, insert_outbox_event,
+    is_delete_change, record_inbound_delete, record_inbound_upsert, record_reconcile_run,
+    record_sync_error, require_supplier_session, require_support_session, trigger_response_json,
+    AuditEntryInput, BridgeClient, DbPool, InboundSyncPayload, OutboxEvent, OutboxWorker,
+    SyncCapabilities,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -23,6 +26,7 @@ struct AppState {
     pool: DbPool,
     outbox_worker: Arc<OutboxWorker>,
     service_name: String,
+    bridge_url: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -85,28 +89,23 @@ async fn handle_health(State(state): State<AppState>) -> impl IntoResponse {
             "target": "Firestore & Storage via Bridge",
             "collection": "Payouts"
         },
+        "sync": build_sync_status_json(&state.pool, SyncCapabilities::FULL_V2, true),
         "timestamp": Utc::now().to_rfc3339()
     }))
 }
 
 async fn handle_sync_status(State(state): State<AppState>) -> impl IntoResponse {
-    let pending: i64 = match state.pool.get() {
-        Ok(conn) => conn.query_row(
-            "SELECT COUNT(*) FROM outbox_events WHERE synced_at IS NULL",
-            [],
-            |r| r.get(0),
-        ).unwrap_or(0),
-        Err(_) => 0,
-    };
-    Json(json!({ "pendingEvents": pending }))
+    let mut payload = build_sync_status_json(&state.pool, SyncCapabilities::FULL_V2, true);
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("service".to_string(), json!(state.service_name));
+        obj.insert("timestamp".to_string(), json!(Utc::now().to_rfc3339()));
+    }
+    Json(payload)
 }
 
 async fn handle_sync_trigger(State(state): State<AppState>) -> impl IntoResponse {
     match state.outbox_worker.flush_batch().await {
-        Ok(count) => (
-            StatusCode::OK,
-            Json(json!({ "triggered": true, "syncedOutbox": count })),
-        ),
+        Ok(count) => (StatusCode::OK, Json(trigger_response_json(count))),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "triggered": false, "error": e.to_string() })),
@@ -114,36 +113,74 @@ async fn handle_sync_trigger(State(state): State<AppState>) -> impl IntoResponse
     }
 }
 
+fn upsert_payout_from_firestore(conn: &rusqlite::Connection, doc_id: &str, data: &serde_json::Value) -> Result<(), rusqlite::Error> {
+    let id = data.get("id").or_else(|| data.get("payoutId")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(doc_id);
+    let ben = data.get("beneficiaryId").or_else(|| data.get("beneficiary_id")).and_then(|v| v.as_str()).unwrap_or("");
+    let amount = data.get("amount").or_else(|| data.get("amountInr")).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let status = data.get("status").and_then(|v| v.as_str()).unwrap_or("processed");
+    let batch = data.get("batchId").or_else(|| data.get("batch_id")).and_then(|v| v.as_str());
+    conn.execute(
+        "INSERT INTO payouts (id, beneficiary_id, amount, status, batch_id, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'))
+         ON CONFLICT(id) DO UPDATE SET status = excluded.status, amount = excluded.amount, updated_at = datetime('now')",
+        rusqlite::params![id, ben, amount, status, batch],
+    )?;
+    Ok(())
+}
+
+async fn reconcile_payouts_from_firestore(state: &AppState) -> Result<(usize, usize, usize), String> {
+    let client = BridgeClient::new(state.bridge_url.clone());
+    let docs = client.get_collection("Payouts", 500).await?;
+    let remote_count = docs.len();
+    let mut rids = std::collections::HashSet::new();
+    let conn = state.pool.get().map_err(|e| e.to_string())?;
+    let mut upserted = 0usize;
+    for d in &docs {
+        let id = d.get("id").or_else(|| d.get("payoutId")).and_then(|v| v.as_str()).unwrap_or("");
+        if id.is_empty() { continue; }
+        rids.insert(id.to_string());
+        if upsert_payout_from_firestore(&conn, id, d).is_ok() { upserted += 1; } else { record_sync_error(&conn); }
+    }
+    let pending: std::collections::HashSet<String> = conn.prepare("SELECT aggregate_id FROM outbox_events WHERE firestore_collection = 'Payouts' AND synced_at IS NULL").ok().and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0)).ok().map(|rs| rs.flatten().collect())).unwrap_or_default();
+    let locals: Vec<String> = conn.prepare("SELECT id FROM payouts").ok().and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0)).ok().map(|rs| rs.flatten().collect())).unwrap_or_default();
+    let mut deleted = 0usize;
+    for lid in locals {
+        if !rids.contains(&lid) && !pending.contains(&lid) {
+            if conn.execute("DELETE FROM payouts WHERE id = ?1", rusqlite::params![lid]).is_ok() { deleted += 1; }
+        }
+    }
+    record_reconcile_run(&conn);
+    Ok((upserted, deleted, remote_count))
+}
+
+async fn handle_reconcile(State(state): State<AppState>) -> impl IntoResponse {
+    match reconcile_payouts_from_firestore(&state).await {
+        Ok((upserted, deleted, remote_count)) => (
+            StatusCode::OK,
+            Json(json!({ "reconciled": true, "service": state.service_name, "collection": "Payouts", "remoteCount": remote_count, "upserted": upserted, "deleted": deleted, "timestamp": Utc::now().to_rfc3339() })),
+        ),
+        Err(e) => {
+            if let Ok(conn) = state.pool.get() { record_sync_error(&conn); }
+            (StatusCode::BAD_GATEWAY, Json(json!({ "reconciled": false, "error": e })))
+        }
+    }
+}
+
 async fn handle_inbound_sync(
     State(state): State<AppState>,
-    Json(payload): Json<InboundSyncRequest>,
+    Json(payload): Json<InboundSyncPayload>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    info!(
-        doc_id = %payload.id,
-        collection = %payload.collection,
-        change_type = %payload.change_type,
-        "Received inbound sync event from Firebase Bridge"
-    );
-
+    info!(doc_id = %payload.id, collection = %payload.collection, change_type = %payload.change_type, "Sync v2 inbound event");
     let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let outbox = OutboxEvent {
-        id: Uuid::new_v4().to_string(),
-        service: state.service_name.clone(),
-        aggregate_type: payload.collection.clone(),
-        aggregate_id: payload.id.clone(),
-        operation: payload.change_type.clone(),
-        payload: payload.data.clone(),
-        firestore_collection: payload.collection.clone(),
-        created_at: Utc::now(),
-        synced_at: Some(Utc::now()),
-    };
-    let _ = insert_outbox_event(&conn, &outbox);
-
-    Ok(Json(json!({
-        "acknowledged": true,
-        "id": payload.id,
-        "collection": payload.collection
-    })))
+    if payload.collection == "Payouts" {
+        if is_delete_change(&payload.change_type) {
+            let _ = conn.execute("DELETE FROM payouts WHERE id = ?1", rusqlite::params![payload.id]);
+            record_inbound_delete(&conn);
+            return Ok(Json(json!({ "status": "deleted", "id": payload.id, "collection": payload.collection })));
+        }
+        if upsert_payout_from_firestore(&conn, &payload.id, &payload.data).is_ok() { record_inbound_upsert(&conn); } else { record_sync_error(&conn); }
+    }
+    Ok(Json(json!({ "acknowledged": true, "id": payload.id, "collection": payload.collection })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -660,6 +697,7 @@ async fn main() -> anyhow::Result<()> {
     {
         let conn = pool.get()?;
         ensure_outbox_schema(&conn)?;
+        ensure_sync_meta_schema(&conn)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS payouts (
                 id TEXT PRIMARY KEY,
@@ -696,7 +734,7 @@ async fn main() -> anyhow::Result<()> {
 
     let outbox_worker = Arc::new(OutboxWorker::new(
         pool.clone(),
-        bridge_url,
+        bridge_url.clone(),
         sync_interval_ms,
         50,
     ));
@@ -707,13 +745,23 @@ async fn main() -> anyhow::Result<()> {
         pool,
         outbox_worker,
         service_name: service_name.clone(),
+        bridge_url,
     };
+
+    let startup_state = state.clone();
+    tokio::spawn(async move {
+        for attempt in 0..3 {
+            if reconcile_payouts_from_firestore(&startup_state).await.is_ok() { break; }
+            if attempt < 2 { tokio::time::sleep(std::time::Duration::from_secs(2)).await; }
+        }
+    });
 
     let app = Router::new()
         .route("/health", get(handle_health))
         .route("/sync/status", get(handle_sync_status))
         .route("/sync/trigger", post(handle_sync_trigger))
         .route("/internal/sync-inbound", post(handle_inbound_sync))
+        .route("/internal/reconcile", post(handle_reconcile))
         
         .route("/v1/payouts/batch", post(handle_batch_payout))
         .route("/v1/beneficiaries", get(handle_list_beneficiaries).post(handle_create_beneficiary))

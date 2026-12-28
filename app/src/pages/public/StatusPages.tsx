@@ -16,6 +16,8 @@ export function StatusAndMicroservicesPage({ mode = "status" }: { mode?: "status
   const [services, setServices] = useState<MicroserviceHealth[]>([]);
   const [lastChecked, setLastChecked] = useState<string>("");
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [reconcilingId, setReconcilingId] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<string>("");
 
   const probe = useCallback(async () => {
     setLoading(true);
@@ -40,16 +42,40 @@ export function StatusAndMicroservicesPage({ mode = "status" }: { mode?: "status
   }, [probe]);
 
   const healthyCount = services.filter((s) => s.status === "healthy").length;
+  const v2Count = services.filter((s) => s.firebase.contractVersion === "v2").length;
 
   async function handleTriggerSync(id: string) {
     setSyncingId(id);
+    setActionMessage("");
     try {
-      await rustApi.triggerServiceSync(id);
+      const res = await rustApi.triggerServiceSync(id);
+      const count = res.syncedCount ?? res.syncedOutbox ?? 0;
+      setActionMessage(
+        count > 0
+          ? `Flushed ${count} pending outbox event(s) from ${id} to Firestore.`
+          : `${id} outbox is already up to date (0 pending events flushed).`,
+      );
       await probe();
-    } catch {
-      // ignore
+    } catch (err) {
+      setActionMessage(formatAppError(err, `Flush outbox (${id})`).message);
     } finally {
       setSyncingId(null);
+    }
+  }
+
+  async function handleReconcile(id: string) {
+    setReconcilingId(id);
+    setActionMessage("");
+    try {
+      const res = await rustApi.reconcileService(id);
+      setActionMessage(
+        `Reconciled ${id} from Firestore: ${res.upserted ?? 0} upserted, ${res.deleted ?? 0} deleted (${res.remoteCount ?? 0} remote).`,
+      );
+      await probe();
+    } catch (err) {
+      setActionMessage(formatAppError(err, `Reconcile (${id})`).message);
+    } finally {
+      setReconcilingId(null);
     }
   }
 
@@ -87,7 +113,7 @@ export function StatusAndMicroservicesPage({ mode = "status" }: { mode?: "status
           />
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
           <StatTile
             label="Rust Services"
             value={RUST_SERVICES_CATALOG.length}
@@ -103,8 +129,14 @@ export function StatusAndMicroservicesPage({ mode = "status" }: { mode?: "status
           <StatTile
             label="Sync Bridge"
             value=":4050"
-            meta="Transactional Outbox -> Firestore"
+            meta="Bidirectional Sync Contract v2"
             icon={<Database size={18} />}
+          />
+          <StatTile
+            label="Sync v2 Active"
+            value={gatewayUp ? `${v2Count}/${services.length}` : "v2 Ready"}
+            meta="Upsert · Delete · Hydrate · Reconcile"
+            icon={<ArrowClockwise size={18} />}
           />
           <StatTile
             label="Last Probe"
@@ -112,6 +144,28 @@ export function StatusAndMicroservicesPage({ mode = "status" }: { mode?: "status
             meta="IST (Asia/Kolkata)"
           />
         </div>
+
+        <Card className="space-y-2 border-[#BAE0F5] bg-[#F5F9FC]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone="info">Sync Contract v2</Badge>
+              <span className="text-sm font-bold text-[#141A16]">
+                Standardized Bidirectional Firestore &harr; SQLite Sync
+              </span>
+            </div>
+            <span className="text-xs font-mono text-[#526058]">
+              /internal/sync-inbound &middot; /internal/reconcile &middot; /sync/status &middot; /sync/trigger
+            </span>
+          </div>
+          <p className="text-xs text-[#526058]">
+            Firebase Bridge now forwards <strong>added</strong>, <strong>modified</strong>, and <strong>removed</strong> (delete) events while skipping self-originated echoes. Services on Contract v2 automatically hydrate from Firestore on startup, apply full upserts &amp; deletes, and expose on-demand reconciliation. Note: SQLite services must stay single-instance (<code>max-instances=1</code>).
+          </p>
+          {actionMessage && (
+            <p className="rounded-[8px] border border-[#E2E6E1] bg-white px-3 py-2 text-xs font-medium text-[#141A16]">
+              {actionMessage}
+            </p>
+          )}
+        </Card>
 
         {loading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -162,20 +216,60 @@ export function StatusAndMicroservicesPage({ mode = "status" }: { mode?: "status
                     <div className="text-[#526058]">Outbox Synced</div>
                     <div className="font-semibold text-[#0C9488] tabular-nums">
                       {svc.firebase.outboxSynced}
+                      {svc.firebase.pendingOutbox ? ` (${svc.firebase.pendingOutbox} pending)` : ""}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#526058]">Inbound / Deletes</div>
+                    <div className="font-semibold text-[#141A16] tabular-nums">
+                      {svc.firebase.inboundSynced} / {svc.firebase.inboundDeletes ?? 0}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#526058]">Reconciles</div>
+                    <div className="font-semibold text-[#141A16] tabular-nums">
+                      {svc.firebase.reconcileRuns ?? 0}
                     </div>
                   </div>
                 </div>
+                {svc.id !== "gateway" && (
+                  <div className="flex flex-wrap gap-1.5 pt-2 border-t border-[#E2E6E1]">
+                    <Badge tone={svc.firebase.contractVersion === "v2" ? "accent" : "neutral"}>
+                      {svc.firebase.contractVersion === "v2" ? "Sync v2" : "Sync v1"}
+                    </Badge>
+                    <Badge tone={svc.firebase.capabilities?.inboundDelete ? "accent" : "neutral"}>
+                      Delete Sync
+                    </Badge>
+                    <Badge tone={svc.firebase.capabilities?.startupHydration ? "accent" : "neutral"}>
+                      Startup Hydrate
+                    </Badge>
+                    <Badge tone={svc.firebase.capabilities?.reconcileEndpoint ? "accent" : "neutral"}>
+                      Reconcile
+                    </Badge>
+                  </div>
+                )}
                 {svc.id !== "gateway" && svc.status === "healthy" && (
-                  <div className="pt-2 border-t border-[#E2E6E1]">
+                  <div className="flex flex-wrap gap-2 pt-2 border-t border-[#E2E6E1]">
                     <Button
                       size="sm"
                       variant="secondary"
                       loading={syncingId === svc.id}
                       onClick={() => void handleTriggerSync(svc.id)}
-                      className="w-full"
+                      className="flex-1"
                     >
                       Flush Outbox CDC
                     </Button>
+                    {svc.firebase.capabilities?.reconcileEndpoint && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        loading={reconcilingId === svc.id}
+                        onClick={() => void handleReconcile(svc.id)}
+                        className="flex-1"
+                      >
+                        Reconcile
+                      </Button>
+                    )}
                   </div>
                 )}
               </Card>

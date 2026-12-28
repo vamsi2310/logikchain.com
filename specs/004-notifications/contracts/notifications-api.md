@@ -1,4 +1,4 @@
-# API Contract: Multi-Channel Notifications (`008-notifications`)
+# API Contract: Multi-Channel Notifications (`004-notifications`)
 
 All client endpoints route through `/v1/**` with Firebase Auth Bearer token + Web App Check. All reads/writes target **Cloud Firestore** directly via `firebase-bridge` / Admin SDK (no interim SQLite tables).
 
