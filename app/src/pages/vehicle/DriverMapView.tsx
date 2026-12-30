@@ -3,7 +3,7 @@ import { APIProvider, AdvancedMarker, Map, useMap, useMapsLibrary } from "@vis.g
 import { ArrowSquareOut, Crosshair, MapPin, NavigationArrow, WifiSlash } from "@phosphor-icons/react";
 import { env } from "@/config/env";
 import type { VillageStop } from "@/types/driver";
-import { haversineDistanceMeters, type LatLng } from "@/utils/geofence";
+import { haversineDistanceMeters, parseGeoJsonPolygon, type LatLng } from "@/utils/geofence";
 import { Badge, Button, Card } from "@/ui/primitives";
 
 interface DriverMapViewProps {
@@ -120,7 +120,8 @@ function DirectionsAndPolygons({
   // Render GeoJSON polygon boundary for active target village
   useEffect(() => {
     if (!map || typeof google === "undefined") return;
-    const ring = activeStop.geofencePolygon?.coordinates?.[0];
+    const parsedPoly = parseGeoJsonPolygon(activeStop.geofencePolygon);
+    const ring = parsedPoly?.coordinates?.[0];
     if (!ring || ring.length < 4) return;
     const paths = ring
       .filter((pt): pt is [number, number] => Array.isArray(pt) && typeof pt[0] === "number" && typeof pt[1] === "number")

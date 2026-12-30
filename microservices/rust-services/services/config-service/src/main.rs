@@ -2,7 +2,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use chrono::Utc;
@@ -170,7 +170,9 @@ async fn propagate_geo_to_active_gigs(
                     if let Some(obj) = stop.as_object_mut() {
                         obj.insert("location".to_string(), json!({ "lat": lat, "lng": lng }));
                         if let Some(poly) = geofence_polygon {
-                            obj.insert("geofencePolygon".to_string(), poly.clone());
+                            if let Ok(poly_json) = serde_json::to_string(poly) {
+                                obj.insert("geofencePolygon".to_string(), json!(poly_json));
+                            }
                         }
                         changed = true;
                     }
@@ -517,11 +519,23 @@ async fn handle_upsert_geo(
         payload.get("longitude").and_then(|v| v.as_f64()),
     )?;
     let geofence_polygon = validate_geofence_polygon(payload.get("geofencePolygon"))?;
-    let active = payload.get("active").or_else(|| payload.get("isActive")).and_then(|v| v.as_bool()).unwrap_or(true);
+    let status_str = payload.get("status").and_then(|v| v.as_str()).map(|s| s.trim().to_lowercase());
+    let active = if let Some(ref st) = status_str {
+        st != "inactive"
+    } else {
+        payload.get("active").or_else(|| payload.get("isActive")).and_then(|v| v.as_bool()).unwrap_or(true)
+    };
     if !active {
         check_config_not_referenced(&state.bridge, "village", &village_id, Some(name)).await?;
     }
     let reason = payload.get("reason").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Support geo configuration update");
+
+    let mandal = payload.get("mandal").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+    let lgd_code = payload.get("lgdCode").and_then(|v| {
+        v.as_str()
+            .map(String::from)
+            .or_else(|| v.as_i64().map(|n| n.to_string()))
+    }).unwrap_or_default();
 
     let mut geo_doc = json!({
         "id": village_id,
@@ -534,12 +548,22 @@ async fn handle_upsert_geo(
         "pincode": pincode,
         "latitude": lat,
         "longitude": lng,
+        "status": if active { "active" } else { "inactive" },
         "active": active,
         "isActive": active,
+        "serviceable": active,
     });
-    if let Some(ref poly) = geofence_polygon {
-        if let Some(obj) = geo_doc.as_object_mut() {
-            obj.insert("geofencePolygon".to_string(), poly.clone());
+    if let Some(obj) = geo_doc.as_object_mut() {
+        if !mandal.is_empty() {
+            obj.insert("mandal".to_string(), json!(mandal));
+        }
+        if !lgd_code.trim().is_empty() {
+            obj.insert("lgdCode".to_string(), json!(lgd_code.trim()));
+        }
+        if let Some(ref poly) = geofence_polygon {
+            if let Ok(poly_json) = serde_json::to_string(poly) {
+                obj.insert("geofencePolygon".to_string(), json!(poly_json));
+            }
         }
     }
     state.bridge.upsert_doc("GeoHierarchy", geo_doc.clone()).await.map_err(bridge_err)?;
@@ -610,7 +634,11 @@ async fn handle_deactivate_village(
     check_config_not_referenced(&state.bridge, "village", &village_id, None).await?;
     let updated = state
         .bridge
-        .patch_doc("GeoHierarchy", &village_id, json!({ "active": false, "isActive": false }))
+        .patch_doc(
+            "GeoHierarchy",
+            &village_id,
+            json!({ "status": "inactive", "active": false, "isActive": false, "serviceable": false }),
+        )
         .await
         .map_err(bridge_err)?;
     if updated.is_none() {
@@ -633,6 +661,59 @@ async fn handle_deactivate_village(
     });
     write_audit_direct(&state.bridge, audit_doc).await;
     Ok((StatusCode::OK, Json(json!({ "success": true, "villageId": village_id, "isActive": false }))))
+}
+
+async fn handle_delete_village(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(village_id): Path<String>,
+    body: axum::body::Bytes,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let session = require_support_session(
+        headers.get("x-user-uid").and_then(|h| h.to_str().ok()),
+        headers.get("x-user-role").and_then(|h| h.to_str().ok()),
+        headers.get("x-user-status").and_then(|h| h.to_str().ok()),
+        headers.get("x-correlation-id").and_then(|h| h.to_str().ok()),
+    )
+    .map_err(|e| {
+        let code = StatusCode::from_u16(e.status_code).unwrap_or(StatusCode::FORBIDDEN);
+        (code, Json(json!({ "error": { "code": e.code, "message": e.message } })))
+    })?;
+    let payload: Option<serde_json::Value> = if body.is_empty() {
+        None
+    } else {
+        serde_json::from_slice(&body).ok()
+    };
+    let reason = payload
+        .as_ref()
+        .and_then(|p| p.get("reason"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Support deleted village record");
+    check_config_not_referenced(&state.bridge, "village", &village_id, None).await?;
+    let existing = state.bridge.get_doc("GeoHierarchy", &village_id).await.map_err(bridge_err)?;
+    let deleted = state.bridge.delete_doc("GeoHierarchy", &village_id).await.map_err(bridge_err)?;
+    if !deleted {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": { "code": "NOT_FOUND", "message": "Village not found in config-service." } })),
+        ));
+    }
+    let audit_doc = build_audit_entry(AuditEntryInput {
+        actor_uid: session.uid,
+        actor_role: session.role,
+        correlation_id: session.correlation_id,
+        on_behalf_of_id: None,
+        action: "DELETE_VILLAGE".to_string(),
+        target_collection: "GeoHierarchy".to_string(),
+        target_id: village_id.clone(),
+        before: existing.unwrap_or_else(|| json!({})),
+        after: json!({ "deleted": true }),
+        reason: reason.to_string(),
+    });
+    write_audit_direct(&state.bridge, audit_doc).await;
+    Ok((StatusCode::OK, Json(json!({ "success": true, "villageId": village_id, "deleted": true }))))
 }
 
 async fn handle_upsert_plan(
@@ -905,7 +986,9 @@ async fn handle_bulk_config(
                 });
                 if let Some(ref p) = poly {
                     if let Some(obj) = doc.as_object_mut() {
-                        obj.insert("geofencePolygon".to_string(), p.clone());
+                        if let Ok(poly_json) = serde_json::to_string(p) {
+                            obj.insert("geofencePolygon".to_string(), json!(poly_json));
+                        }
                     }
                 }
                 propagate_geo_to_active_gigs(&state.bridge, &vid, lat, lng, poly.as_ref()).await;
@@ -1197,6 +1280,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/config/units/:unit_id", put(handle_upsert_unit))
         .route("/v1/villages", post(handle_create_village))
         .route("/v1/villages/:village_id", patch(handle_patch_village))
+        .route("/v1/villages/:village_id", delete(handle_delete_village))
         .route("/v1/villages/:village_id/deactivate", post(handle_deactivate_village))
         .route("/v1/config/bulk", post(handle_bulk_config))
         .route("/v1/entitlements", get(handle_get_entitlements))

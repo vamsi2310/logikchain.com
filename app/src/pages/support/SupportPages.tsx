@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { doc, setDoc, writeBatch } from "firebase/firestore";
+import { deleteDoc, doc, setDoc, writeBatch } from "firebase/firestore";
 import {
   ShieldCheck,
   CurrencyInr,
@@ -11,6 +11,10 @@ import {
   DownloadSimple,
   UploadSimple,
   PencilSimple,
+  Trash,
+  Plus,
+  Power,
+  Sparkle,
   X,
   Tag,
   Package,
@@ -27,6 +31,17 @@ import { supportApi } from "@/api/support";
 import { formatAppError, type FormattedError } from "@/api/errors";
 import { getDb } from "@/firebase/app";
 import { Col } from "@/data/collections";
+import {
+  cleanOfficeName,
+  describeSeedMatch,
+  lookupSeedVillage,
+  normalizeVillageName,
+  resolveVillageActive,
+  searchSeedVillages,
+  type SeedDirectoryEntry,
+} from "@/data/villageSeed";
+import { parseGeoJsonPolygon } from "@/utils/geofence";
+import { VillageMapPreview } from "@/pages/support/VillageMapPreview";
 import { fetchCollectionWithFallback, queryDocuments, where } from "@/data/firestore";
 import {
   SupplierDashboardPage,
@@ -560,12 +575,18 @@ export function SupportConfigPage() {
 
   const [geoTab, setGeoTab] = useState<GeoTab>("countries");
   const [geoSearch, setGeoSearch] = useState("");
+  const [villageStatusFilter, setVillageStatusFilter] = useState<"all" | "active" | "inactive">("all");
   const [vName, setVName] = useState("");
   const [vPin, setVPin] = useState("");
+  const [vMandal, setVMandal] = useState("");
   const [vDistrict, setVDistrict] = useState("Prakasam");
+  const [vState, setVState] = useState("Andhra Pradesh");
+  const [vLgdCode, setVLgdCode] = useState("");
   const [vLat, setVLat] = useState("");
   const [vLng, setVLng] = useState("");
-  const vState = "Andhra Pradesh";
+  const [vPolygonText, setVPolygonText] = useState("");
+  const [vMatchNote, setVMatchNote] = useState<string | null>(null);
+  const [autoFillingInline, setAutoFillingInline] = useState(false);
 
   const [importPreview, setImportPreview] = useState<{
     fileName: string;
@@ -582,23 +603,87 @@ export function SupportConfigPage() {
   const jsonInputRef = useRef<HTMLInputElement>(null);
 
   const [directoryOpen, setDirectoryOpen] = useState(false);
-  const [directoryTab, setDirectoryTab] = useState<"villages" | "districts">("villages");
+  const [directoryTab, setDirectoryTab] = useState<"villages" | "seed" | "districts">("villages");
   const [directoryLoading, setDirectoryLoading] = useState(false);
   const [directoryRows, setDirectoryRows] = useState<
     Array<{ pincode: string; officeName: string; division?: string; region?: string; circle?: string }>
   >([]);
+  const [seedDirectoryRows, setSeedDirectoryRows] = useState<SeedDirectoryEntry[]>([]);
+  const [seedDirectoryLoading, setSeedDirectoryLoading] = useState(false);
   const [directoryQuery, setDirectoryQuery] = useState("");
   const [dirCountry, setDirCountry] = useState("India");
   const [dirState, setDirState] = useState("");
   const [dirDistrict, setDirDistrict] = useState("");
   const [enablingKey, setEnablingKey] = useState<string | null>(null);
+  const [busyVillageId, setBusyVillageId] = useState<string | null>(null);
 
   const [editing, setEditing] = useState<{
     kind: EditEntityKind;
     id: string;
+    mode?: "create" | "edit";
+    matchNote?: string | null;
     draft: Record<string, any>;
   } | null>(null);
   const [savingEntity, setSavingEntity] = useState(false);
+  const [autoFillingModal, setAutoFillingModal] = useState(false);
+  const [disableTarget, setDisableTarget] = useState<Record<string, any> | null>(null);
+  const [disableReason, setDisableReason] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<Record<string, any> | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [mutatingVillage, setMutatingVillage] = useState(false);
+
+  function parsePolygonInput(rawText: unknown): { polygon?: Record<string, any>; error?: string } {
+    const trimmed = String(rawText || "").trim();
+    if (!trimmed) return {};
+    try {
+      const parsed = JSON.parse(trimmed);
+      const ring = parsed?.type === "Polygon" && Array.isArray(parsed?.coordinates?.[0]) ? parsed.coordinates[0] : null;
+      if (!ring || ring.length < 4) {
+        return { error: "GeoJSON Polygon must have type 'Polygon' and a closed ring of at least 4 coordinates." };
+      }
+      const first = ring[0];
+      const last = ring[ring.length - 1];
+      if (
+        !Array.isArray(first) ||
+        !Array.isArray(last) ||
+        Math.abs(first[0] - last[0]) > 1e-6 ||
+        Math.abs(first[1] - last[1]) > 1e-6
+      ) {
+        return { error: "GeoJSON Polygon outer ring must be closed (first and last coordinate must match)." };
+      }
+      return { polygon: parsed };
+    } catch {
+      return { error: "Invalid GeoJSON Polygon JSON syntax." };
+    }
+  }
+
+  function makeVillageId(name: string, pincode: string): string {
+    const slug = name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    const pin = pincode.trim();
+    return pin ? `vil_${slug}_${pin}` : `vil_${slug || Date.now()}`;
+  }
+
+  function findExistingVillage(name: string, pincode: string): Record<string, any> | undefined {
+    const clean = cleanOfficeName(name);
+    const nName = normalizeVillageName(clean);
+    const pin = String(pincode || "").trim();
+    return villages.find((v) => {
+      const vPin = String(v.pincode || "").trim();
+      const vNameNorm = normalizeVillageName(v.name || v.village || "");
+      if (pin && vPin && vPin === pin && vNameNorm === nName) return true;
+      if (!pin && vNameNorm && vNameNorm === nName) return true;
+      return false;
+    });
+  }
+
+  function isNotFoundOrOfflineError(err: unknown): boolean {
+    const e = err as { status?: number; code?: string } | null;
+    if (!e) return false;
+    return e.status === 404 || e.status === 502 || e.status === 503 || e.code === "NOT_FOUND";
+  }
 
   function openEntityEditor(kind: EditEntityKind, item: Record<string, any>) {
     const id = String(item.id || "");
@@ -613,6 +698,7 @@ export function SupportConfigPage() {
       setEditing({
         kind,
         id,
+        mode: "edit",
         draft: {
           ...item,
           name: String(item.name || ""),
@@ -631,17 +717,29 @@ export function SupportConfigPage() {
       });
       return;
     }
+    const locObj = item.location && typeof item.location === "object" ? (item.location as Record<string, any>) : null;
     setEditing({
       kind,
       id,
+      mode: "edit",
+      matchNote: null,
       draft: {
         ...item,
-        status: String(item.status || "active"),
+        status: kind === "village" ? (resolveVillageActive(item) ? "active" : "inactive") : String(item.status || "active"),
         ...(kind === "village"
           ? {
-              latitude: item.latitude ?? "",
-              longitude: item.longitude ?? "",
-              geofencePolygonText: item.geofencePolygon ? JSON.stringify(item.geofencePolygon, null, 2) : "",
+              mandal: String(item.mandal || ""),
+              lgdCode: String(item.lgdCode || ""),
+              latitude: item.latitude ?? locObj?.latitude ?? "",
+              longitude: item.longitude ?? locObj?.longitude ?? "",
+              geofencePolygonText: (() => {
+                const parsed = parseGeoJsonPolygon(item.geofencePolygon);
+                return parsed
+                  ? JSON.stringify(parsed, null, 2)
+                  : typeof item.geofencePolygon === "string"
+                    ? item.geofencePolygon
+                    : "";
+              })(),
             }
           : {}),
       },
@@ -652,39 +750,141 @@ export function SupportConfigPage() {
     setEditing((prev) => (prev ? { ...prev, draft: { ...prev.draft, ...patch } } : null));
   }
 
+  async function handleAutoFillModalFromSeed() {
+    if (!editing || editing.kind !== "village") return;
+    const d = editing.draft;
+    const pin = String(d.pincode || "").trim();
+    const name = String(d.name || "").trim();
+    if (!pin && !name) {
+      push("Enter a village name or 6-digit pincode first.", "error");
+      return;
+    }
+    setAutoFillingModal(true);
+    try {
+      const match = await lookupSeedVillage({
+        name,
+        pincode: pin,
+        district: String(d.district || ""),
+        state: String(d.state || ""),
+      });
+      const note = describeSeedMatch(
+        match.matchKind,
+        Number.isFinite(match.latitude) && Number.isFinite(match.longitude),
+        Boolean(match.geofencePolygon),
+      );
+      setEditing((prev) => {
+        if (!prev) return null;
+        const nextId =
+          prev.mode === "create"
+            ? makeVillageId(String(prev.draft.name || match.name || ""), String(prev.draft.pincode || match.pincode || ""))
+            : prev.id;
+        return {
+          ...prev,
+          id: nextId,
+          matchNote: note,
+          draft: {
+            ...prev.draft,
+            name: String(prev.draft.name || "").trim() || match.name || "",
+            pincode: String(prev.draft.pincode || "").trim() || match.pincode || "",
+            mandal: match.mandal || prev.draft.mandal || "",
+            district: match.district || prev.draft.district || "",
+            state: match.state || prev.draft.state || "",
+            lgdCode: match.lgdCode || prev.draft.lgdCode || "",
+            latitude: Number.isFinite(match.latitude) ? String(match.latitude) : prev.draft.latitude,
+            longitude: Number.isFinite(match.longitude) ? String(match.longitude) : prev.draft.longitude,
+            geofencePolygonText: match.geofencePolygon
+              ? JSON.stringify(match.geofencePolygon, null, 2)
+              : prev.draft.geofencePolygonText,
+          },
+        };
+      });
+      push(note, match.matchKind === "none" ? "info" : "success");
+    } finally {
+      setAutoFillingModal(false);
+    }
+  }
+
+  async function handleAutoFillInlineFromSeed(pinOverride?: string) {
+    const pin = (pinOverride ?? vPin).trim();
+    if (!/^\d{6}$/.test(pin) && !vName.trim()) {
+      push("Enter a valid 6-digit pincode or village name to auto-fill.", "error");
+      return;
+    }
+    setAutoFillingInline(true);
+    try {
+      const match = await lookupSeedVillage({
+        name: vName.trim(),
+        pincode: pin,
+        district: vDistrict.trim(),
+        state: vState.trim(),
+      });
+      const note = describeSeedMatch(
+        match.matchKind,
+        Number.isFinite(match.latitude) && Number.isFinite(match.longitude),
+        Boolean(match.geofencePolygon),
+      );
+      setVMatchNote(note);
+      if (match.matchKind !== "none") {
+        if (!vName.trim() && match.name) setVName(match.name);
+        if (match.mandal) setVMandal(match.mandal);
+        if (match.district) setVDistrict(match.district);
+        if (match.state) setVState(match.state);
+        if (match.lgdCode) setVLgdCode(match.lgdCode);
+        if (Number.isFinite(match.latitude)) setVLat(String(match.latitude));
+        if (Number.isFinite(match.longitude)) setVLng(String(match.longitude));
+        if (match.geofencePolygon) {
+          setVPolygonText(JSON.stringify(match.geofencePolygon));
+        }
+      }
+      if (!pinOverride) {
+        push(note, match.matchKind === "none" ? "info" : "success");
+      }
+    } finally {
+      setAutoFillingInline(false);
+    }
+  }
+
   async function handleSaveEntity(e: FormEvent) {
     e.preventDefault();
     if (!editing) return;
-    const { kind, id, draft } = editing;
+    const { kind, mode, draft } = editing;
+    let id = editing.id;
 
     if (!String(draft.name || "").trim()) {
       push("Name is required.", "error");
       return;
     }
-    if (kind === "village" && !/^\d{6}$/.test(String(draft.pincode || "").trim())) {
-      push("Enter a valid 6-digit pincode.", "error");
-      return;
-    }
-    let parsedGeofencePolygon: Record<string, any> | undefined;
-    if (kind === "village" && String(draft.geofencePolygonText || "").trim()) {
-      try {
-        const parsed = JSON.parse(String(draft.geofencePolygonText));
-        const ring = parsed?.type === "Polygon" && Array.isArray(parsed?.coordinates?.[0]) ? parsed.coordinates[0] : null;
-        if (!ring || ring.length < 4) {
-          push("GeoJSON Polygon must have type 'Polygon' and a closed ring of at least 4 coordinates.", "error");
-          return;
-        }
-        const first = ring[0];
-        const last = ring[ring.length - 1];
-        if (!Array.isArray(first) || !Array.isArray(last) || Math.abs(first[0] - last[0]) > 1e-6 || Math.abs(first[1] - last[1]) > 1e-6) {
-          push("GeoJSON Polygon outer ring must be closed (first and last coordinate must match).", "error");
-          return;
-        }
-        parsedGeofencePolygon = parsed;
-      } catch {
-        push("Invalid GeoJSON Polygon JSON syntax.", "error");
+    if (kind === "village") {
+      if (!/^\d{6}$/.test(String(draft.pincode || "").trim())) {
+        push("Enter a valid 6-digit pincode.", "error");
         return;
       }
+      if (!String(draft.district || "").trim() || !String(draft.state || "").trim()) {
+        push("District and state are required.", "error");
+        return;
+      }
+      if (mode === "create") {
+        const latVal = Number(draft.latitude);
+        const lngVal = Number(draft.longitude);
+        if (String(draft.latitude ?? "").trim() === "" || !Number.isFinite(latVal) || latVal < -90 || latVal > 90) {
+          push("Enter a valid latitude between -90 and 90.", "error");
+          return;
+        }
+        if (String(draft.longitude ?? "").trim() === "" || !Number.isFinite(lngVal) || lngVal < -180 || lngVal > 180) {
+          push("Enter a valid longitude between -180 and 180.", "error");
+          return;
+        }
+        id = makeVillageId(String(draft.name).trim(), String(draft.pincode).trim());
+      }
+    }
+    let parsedGeofencePolygon: Record<string, any> | undefined;
+    if (kind === "village") {
+      const { polygon, error } = parsePolygonInput(draft.geofencePolygonText);
+      if (error) {
+        push(error, "error");
+        return;
+      }
+      parsedGeofencePolygon = polygon;
     }
 
     setSavingEntity(true);
@@ -731,33 +931,73 @@ export function SupportConfigPage() {
         };
       } else {
         const { geofencePolygonText: _omitPolyText, ...cleanDraft } = draft;
+        const isVillageActive = String(draft.status || "active") !== "inactive";
+        const hasLat = kind === "village" && String(draft.latitude ?? "").trim() !== "" && Number.isFinite(Number(draft.latitude));
+        const hasLng = kind === "village" && String(draft.longitude ?? "").trim() !== "" && Number.isFinite(Number(draft.longitude));
         payload = {
           ...cleanDraft,
           id,
           name: String(draft.name).trim(),
-          status: String(draft.status || "active"),
-          ...(kind === "village" && draft.latitude !== "" && draft.latitude !== undefined ? { latitude: Number(draft.latitude) } : {}),
-          ...(kind === "village" && draft.longitude !== "" && draft.longitude !== undefined ? { longitude: Number(draft.longitude) } : {}),
+          status: kind === "village" ? (isVillageActive ? "active" : "inactive") : String(draft.status || "active"),
+          ...(kind === "village"
+            ? {
+                village: String(draft.name).trim(),
+                country: String(draft.country || "India").trim() || "India",
+                mandal: String(draft.mandal || "").trim(),
+                district: String(draft.district || "").trim(),
+                state: String(draft.state || "").trim(),
+                lgdCode: String(draft.lgdCode || "").trim(),
+                active: isVillageActive,
+                isActive: isVillageActive,
+                serviceable: isVillageActive,
+                ...(mode === "create" ? { createdAt: now } : {}),
+              }
+            : {}),
+          ...(hasLat ? { latitude: Number(draft.latitude) } : {}),
+          ...(hasLng ? { longitude: Number(draft.longitude) } : {}),
+          ...(hasLat && hasLng ? { location: { latitude: Number(draft.latitude), longitude: Number(draft.longitude) } } : {}),
           ...(kind === "village" && parsedGeofencePolygon ? { geofencePolygon: parsedGeofencePolygon } : {}),
           updatedAt: now,
         };
       }
 
-      await setDoc(doc(getDb(), colMap[kind], id), payload, { merge: true });
-      let syncWarning: string | null = null;
       if (kind === "village") {
+        // Firestore forbids nested arrays (GeoJSON coordinates is [[[lng, lat]]]),
+        // so persist geofencePolygon as a JSON string in Firestore while passing
+        // the parsed object/string accepted by config-service.
+        const firestorePayload: Record<string, any> = {
+          ...payload,
+          ...(parsedGeofencePolygon ? { geofencePolygon: JSON.stringify(parsedGeofencePolygon) } : {}),
+        };
+        let syncWarning: string | null = null;
         try {
           await rustApi.upsertVillage(id, payload);
         } catch (syncErr) {
-          syncWarning = formatAppError(syncErr, "Sync village to config-service").message;
+          const formatted = formatAppError(syncErr, "Sync village to config-service");
+          if ((syncErr as { status?: number })?.status === 409) {
+            push(formatted.message, "error");
+            setSavingEntity(false);
+            return;
+          }
+          syncWarning = formatted.message;
         }
-      }
-
-      setEditing(null);
-      await loadAll();
-      if (syncWarning) {
-        push(`Saved ${kind} "${payload.name}" to Firestore, but backend sync failed: ${syncWarning}`, "error");
+        await setDoc(doc(getDb(), colMap[kind], id), firestorePayload, { merge: true });
+        setEditing(null);
+        await loadAll();
+        if (syncWarning) {
+          push(`Saved village "${payload.name}" to Firestore, but backend sync failed: ${syncWarning}`, "error");
+        } else {
+          push(
+            mode === "create"
+              ? `Added village "${payload.name}" (${payload.pincode}) from directory.`
+              : `Saved village "${payload.name}".`,
+            "success",
+          );
+        }
       } else {
+        await setDoc(doc(getDb(), colMap[kind], id), payload, { merge: true });
+        setEditing(null);
+        await loadAll();
         push(`Saved ${kind} "${payload.name}".`, "success");
       }
     } catch (err) {
@@ -796,7 +1036,7 @@ export function SupportConfigPage() {
         safeQuery(Col.Countries, 500),
         safeQuery(Col.States, 500),
         safeQuery(Col.Districts, 1000),
-        safeQuery(Col.Villages, 1000),
+        safeQuery(Col.Villages, 2000),
         safeQuery(Col.VillageRequests, 200),
         safeQuery(Col.SubscriptionPlans, 200),
         safeQuery(Col.PlanTariffs, 200),
@@ -868,31 +1108,60 @@ export function SupportConfigPage() {
       push("Enter a valid longitude between -180 and 180.", "error");
       return;
     }
-    const id = `vil_${vName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
-    const payload = {
+    const { polygon: parsedPolygon, error: polyError } = parsePolygonInput(vPolygonText);
+    if (polyError) {
+      push(polyError, "error");
+      return;
+    }
+    const id = makeVillageId(vName.trim(), vPin.trim());
+    const now = new Date().toISOString();
+    const payload: Record<string, any> = {
       id,
       name: vName.trim(),
       village: vName.trim(),
       country: "India",
       pincode: vPin.trim(),
+      mandal: vMandal.trim(),
       district: vDistrict.trim() || "Prakasam",
       state: vState.trim() || "Andhra Pradesh",
+      ...(vLgdCode.trim() ? { lgdCode: vLgdCode.trim() } : {}),
       latitude: lat,
       longitude: lng,
+      location: { latitude: lat, longitude: lng },
+      ...(parsedPolygon ? { geofencePolygon: parsedPolygon } : {}),
       status: "active",
       active: true,
       isActive: true,
-      updatedAt: new Date().toISOString(),
+      serviceable: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const firestorePayload: Record<string, any> = {
+      ...payload,
+      ...(parsedPolygon ? { geofencePolygon: JSON.stringify(parsedPolygon) } : {}),
     };
     try {
-      await setDoc(doc(getDb(), Col.Villages, id), payload, { merge: true });
-      await rustApi.upsertVillage(id, payload);
+      await setDoc(doc(getDb(), Col.Villages, id), firestorePayload, { merge: true });
+      let syncWarning: string | null = null;
+      try {
+        await rustApi.upsertVillage(id, payload);
+      } catch (syncErr) {
+        syncWarning = formatAppError(syncErr, "Sync village to config-service").message;
+      }
       setVName("");
       setVPin("");
+      setVMandal("");
+      setVLgdCode("");
       setVLat("");
       setVLng("");
+      setVPolygonText("");
+      setVMatchNote(null);
       await loadAll();
-      push(`Saved village ${payload.name} (${payload.pincode}) to database.`, "success");
+      if (syncWarning) {
+        push(`Saved village ${payload.name} (${payload.pincode}) to Firestore, but backend sync failed: ${syncWarning}`, "error");
+      } else {
+        push(`Saved village ${payload.name} (${payload.pincode}) to database.`, "success");
+      }
     } catch (err) {
       push(formatAppError(err, "Save village").message, "error");
     }
@@ -971,49 +1240,226 @@ export function SupportConfigPage() {
     }
   }
 
-  async function enableVillageFromDirectory(entry: {
+  useEffect(() => {
+    if (!directoryOpen || directoryTab !== "seed") return;
+    let cancelled = false;
+    setSeedDirectoryLoading(true);
+    void searchSeedVillages({
+      state: dirState || undefined,
+      district: dirDistrict || undefined,
+      query: directoryQuery,
+      limit: 50,
+    })
+      .then((rows) => {
+        if (!cancelled) setSeedDirectoryRows(rows);
+      })
+      .finally(() => {
+        if (!cancelled) setSeedDirectoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [directoryOpen, directoryTab, dirState, dirDistrict, directoryQuery]);
+
+  async function openAddVillageFromPostalEntry(entry: {
     pincode: string;
     officeName: string;
     division?: string;
     region?: string;
     circle?: string;
   }) {
-    const cleanName = entry.officeName.replace(/\s+(B\.O|S\.O|H\.O|BO|SO|HO)$/i, "").trim() || entry.officeName.trim();
+    const cleanName = cleanOfficeName(entry.officeName) || entry.officeName.trim();
     const key = `${cleanName.toLowerCase()}_${entry.pincode}`;
     setEnablingKey(key);
     try {
-      const id = `vil_${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "")}_${entry.pincode}`;
-      const payload = {
-        id,
+      const seedMatch = await lookupSeedVillage({
         name: cleanName,
         pincode: entry.pincode,
         district: entry.division || "",
         state: entry.circle || "",
-        region: entry.region || "",
+      });
+      const resolvedDistrict = seedMatch.district || entry.division || "";
+      const resolvedState = seedMatch.state || entry.circle || "";
+      const id = makeVillageId(cleanName, entry.pincode);
+      const matchNote = describeSeedMatch(
+        seedMatch.matchKind,
+        Number.isFinite(seedMatch.latitude) && Number.isFinite(seedMatch.longitude),
+        Boolean(seedMatch.geofencePolygon),
+      );
+      setDirectoryOpen(false);
+      setEditing({
+        kind: "village",
+        id,
+        mode: "create",
+        matchNote,
+        draft: {
+          id,
+          name: cleanName,
+          pincode: entry.pincode,
+          mandal: seedMatch.mandal || "",
+          district: resolvedDistrict,
+          state: resolvedState,
+          region: entry.region || "",
+          country: "India",
+          lgdCode: seedMatch.lgdCode || "",
+          tier: "",
+          latitude: Number.isFinite(seedMatch.latitude) ? String(seedMatch.latitude) : "",
+          longitude: Number.isFinite(seedMatch.longitude) ? String(seedMatch.longitude) : "",
+          geofencePolygonText: seedMatch.geofencePolygon
+            ? JSON.stringify(seedMatch.geofencePolygon, null, 2)
+            : "",
+          status: "active",
+        },
+      });
+    } finally {
+      setEnablingKey(null);
+    }
+  }
+
+  function openAddVillageFromSeedEntry(entry: SeedDirectoryEntry) {
+    const id = makeVillageId(entry.name, entry.pincode);
+    const matchNote =
+      entry.hasLocation && entry.hasPolygon
+        ? "Loaded from AP/TS seed — location & LGD polygon auto-filled."
+        : entry.hasLocation
+          ? "Loaded from AP/TS seed — location auto-filled (no polygon in seed)."
+          : "Loaded from AP/TS seed — enter latitude/longitude manually.";
+    setDirectoryOpen(false);
+    setEditing({
+      kind: "village",
+      id,
+      mode: "create",
+      matchNote,
+      draft: {
+        id,
+        name: entry.name,
+        pincode: entry.pincode,
+        mandal: entry.mandal || "",
+        district: entry.district || "",
+        state: entry.state || "",
+        country: "India",
+        lgdCode: entry.lgdCode || "",
+        tier: "",
+        latitude: Number.isFinite(entry.latitude) ? String(entry.latitude) : "",
+        longitude: Number.isFinite(entry.longitude) ? String(entry.longitude) : "",
+        geofencePolygonText: entry.geofencePolygon
+          ? JSON.stringify(entry.geofencePolygon, null, 2)
+          : "",
         status: "active",
+      },
+    });
+  }
+
+  async function handleEnableVillage(village: Record<string, any>) {
+    const id = String(village.id || "");
+    if (!id) return;
+    setBusyVillageId(id);
+    try {
+      const now = new Date().toISOString();
+      const locObj = village.location && typeof village.location === "object" ? (village.location as Record<string, any>) : null;
+      const lat = village.latitude ?? locObj?.latitude;
+      const lng = village.longitude ?? locObj?.longitude;
+      const updatedPayload: Record<string, any> = {
+        ...village,
+        id,
+        status: "active",
+        active: true,
+        isActive: true,
         serviceable: true,
-        updatedAt: new Date().toISOString(),
+        updatedAt: now,
       };
-      await setDoc(doc(getDb(), Col.Villages, id), payload, { merge: true });
+      await setDoc(doc(getDb(), Col.Villages, id), updatedPayload, { merge: true });
       let syncWarning: string | null = null;
-      try {
-        await rustApi.upsertVillage(id, payload);
-      } catch (syncErr) {
-        syncWarning = formatAppError(syncErr, "Sync village to config-service").message;
+      if (Number.isFinite(Number(lat)) && Number.isFinite(Number(lng)) && village.pincode && village.district && village.state) {
+        try {
+          await rustApi.upsertVillage(id, {
+            ...updatedPayload,
+            latitude: Number(lat),
+            longitude: Number(lng),
+            reason: "Enabled village from Support Location Directory",
+          });
+        } catch (syncErr) {
+          syncWarning = formatAppError(syncErr, "Sync village to config-service").message;
+        }
       }
       await loadAll();
       if (syncWarning) {
-        push(
-          `Enabled ${cleanName} (${entry.pincode}) in Firestore, but config-service sync failed (add lat/lng via Edit): ${syncWarning}`,
-          "error",
-        );
+        push(`Enabled "${String(village.name || id)}" in Firestore, but backend sync failed: ${syncWarning}`, "error");
       } else {
-        push(`Enabled serviceable village: ${cleanName} (${entry.pincode}).`, "success");
+        push(`Enabled village "${String(village.name || id)}".`, "success");
       }
     } catch (err) {
       push(formatAppError(err, "Enable village").message, "error");
     } finally {
-      setEnablingKey(null);
+      setBusyVillageId(null);
+    }
+  }
+
+  async function handleConfirmDisableVillage(e: FormEvent) {
+    e.preventDefault();
+    if (!disableTarget) return;
+    const id = String(disableTarget.id || "");
+    if (!id) return;
+    const reason = disableReason.trim() || "Disabled by Support via Location Directory";
+    setMutatingVillage(true);
+    try {
+      try {
+        await rustApi.deactivateVillage(id, reason);
+      } catch (syncErr) {
+        if (!isNotFoundOrOfflineError(syncErr)) {
+          push(formatAppError(syncErr, "Disable village").message, "error");
+          return;
+        }
+      }
+      await setDoc(
+        doc(getDb(), Col.Villages, id),
+        {
+          status: "inactive",
+          active: false,
+          isActive: false,
+          serviceable: false,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true },
+      );
+      const vLabel = String(disableTarget.name || id);
+      setDisableTarget(null);
+      setDisableReason("");
+      await loadAll();
+      push(`Disabled village "${vLabel}".`, "info");
+    } catch (err) {
+      push(formatAppError(err, "Disable village").message, "error");
+    } finally {
+      setMutatingVillage(false);
+    }
+  }
+
+  async function handleConfirmDeleteVillage(e: FormEvent) {
+    e.preventDefault();
+    if (!deleteTarget) return;
+    const id = String(deleteTarget.id || "");
+    if (!id) return;
+    const reason = deleteReason.trim() || "Deleted by Support via Location Directory";
+    setMutatingVillage(true);
+    try {
+      try {
+        await rustApi.deleteVillage(id, reason);
+      } catch (syncErr) {
+        if (!isNotFoundOrOfflineError(syncErr)) {
+          push(formatAppError(syncErr, "Delete village").message, "error");
+          return;
+        }
+      }
+      await deleteDoc(doc(getDb(), Col.Villages, id));
+      const vLabel = String(deleteTarget.name || id);
+      setDeleteTarget(null);
+      setDeleteReason("");
+      await loadAll();
+      push(`Deleted village "${vLabel}" from record.`, "success");
+    } catch (err) {
+      push(formatAppError(err, "Delete village").message, "error");
+    } finally {
+      setMutatingVillage(false);
     }
   }
 
@@ -1561,15 +2007,77 @@ export function SupportConfigPage() {
 
           {geoTab === "villages" && (
             <div className="space-y-4">
-              <form onSubmit={addVillage} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 items-end">
-                <Input label="Village name" value={vName} onChange={(e) => setVName(e.target.value)} placeholder="Ongole Rural" className="lg:col-span-2" required />
-                <Input label="Pincode" value={vPin} onChange={(e) => setVPin(e.target.value)} placeholder="523001" maxLength={6} required />
-                <Input label="District" value={vDistrict} onChange={(e) => setVDistrict(e.target.value)} placeholder="Prakasam" />
-                <Input label="Latitude" type="number" step="any" value={vLat} onChange={(e) => setVLat(e.target.value)} placeholder="15.5057" required />
-                <Input label="Longitude" type="number" step="any" value={vLng} onChange={(e) => setVLng(e.target.value)} placeholder="80.0499" required />
-                <div className="sm:col-span-2 lg:col-span-6 flex justify-end">
-                  <Button type="submit">Add Village</Button>
+              <form onSubmit={addVillage} className="space-y-2.5 rounded-[12px] border border-[#E2E6E1] bg-[#F7F8F6]/70 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-[#141A16]">Add Village (auto-fills from AP/TS seed)</div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    loading={autoFillingInline}
+                    onClick={() => void handleAutoFillInlineFromSeed()}
+                  >
+                    <Sparkle size={14} />
+                    Auto-fill from seed
+                  </Button>
                 </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 items-end">
+                  <Input
+                    label="Village name"
+                    value={vName}
+                    onChange={(e) => setVName(e.target.value)}
+                    placeholder="Kandukur"
+                    className="lg:col-span-2"
+                    required
+                  />
+                  <Input
+                    label="Pincode"
+                    value={vPin}
+                    onChange={(e) => {
+                      const next = e.target.value.replace(/\D/g, "").slice(0, 6);
+                      setVPin(next);
+                      if (next.length === 6) {
+                        void handleAutoFillInlineFromSeed(next);
+                      }
+                    }}
+                    placeholder="523105"
+                    maxLength={6}
+                    required
+                  />
+                  <Input label="Mandal" value={vMandal} onChange={(e) => setVMandal(e.target.value)} placeholder="Kandukur" />
+                  <Input label="District" value={vDistrict} onChange={(e) => setVDistrict(e.target.value)} placeholder="Prakasam" required />
+                  <Input label="State" value={vState} onChange={(e) => setVState(e.target.value)} placeholder="Andhra Pradesh" required />
+                  <Input label="LGD Code" value={vLgdCode} onChange={(e) => setVLgdCode(e.target.value)} placeholder="Optional" />
+                  <Input label="Latitude" type="number" step="any" value={vLat} onChange={(e) => setVLat(e.target.value)} placeholder="15.2165" required />
+                  <Input label="Longitude" type="number" step="any" value={vLng} onChange={(e) => setVLng(e.target.value)} placeholder="79.9042" required />
+                  <div className="sm:col-span-2 lg:col-span-3 flex items-end justify-between gap-2">
+                    <div className="text-[11px] text-[#526058]">
+                      {vPolygonText.trim() ? (
+                        <Badge tone="info">Polygon ready</Badge>
+                      ) : (
+                        <span>Polygon auto-fills when matched in LGD seed</span>
+                      )}
+                    </div>
+                    <Button type="submit">
+                      <Plus size={14} />
+                      Add Village
+                    </Button>
+                  </div>
+                </div>
+                {vMatchNote && (
+                  <div className="rounded-[8px] border border-[#CFE4F2] bg-[#F5FAFD] px-2.5 py-1.5 text-[11px] text-[#0E4A6F]">
+                    {vMatchNote}
+                  </div>
+                )}
+                {(vLat.trim() !== "" || vLng.trim() !== "" || vPolygonText.trim() !== "") && (
+                  <VillageMapPreview
+                    name={vName.trim() || "Village"}
+                    latitude={vLat}
+                    longitude={vLng}
+                    geofencePolygon={vPolygonText}
+                    heightClass="h-[190px]"
+                  />
+                )}
               </form>
 
               {villageRequests.filter((r) => r.status === "pending_support_review").length > 0 && (
@@ -1616,28 +2124,116 @@ export function SupportConfigPage() {
                 </div>
               )}
 
-              <div className="divide-y divide-[#E2E6E1] max-h-[360px] overflow-y-auto">
-                {villages.filter(matchesSearch).map((v) => (
-                  <div key={String(v.id)} className="py-2.5 flex items-center justify-between gap-3 text-sm">
-                    <div>
-                      <div className="font-semibold text-[#141A16]">
-                        {String(v.name || v.id)} · <span className="font-mono text-xs">{String(v.pincode || "—")}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  {(
+                    [
+                      { id: "all", label: `All (${villages.length})` },
+                      { id: "active", label: `Active (${villages.filter(resolveVillageActive).length})` },
+                      { id: "inactive", label: `Disabled (${villages.filter((v) => !resolveVillageActive(v)).length})` },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setVillageStatusFilter(f.id)}
+                      className={`rounded-[8px] px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        villageStatusFilter === f.id
+                          ? "bg-[#10182C] text-white"
+                          : "bg-[#F7F8F6] text-[#526058] hover:bg-[#EDF0EB]"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+                <Button size="sm" variant="secondary" onClick={() => void openPostalDirectory()}>
+                  <MagnifyingGlass size={14} />
+                  Add from Directory
+                </Button>
+              </div>
+
+              <div className="divide-y divide-[#E2E6E1] max-h-[380px] overflow-y-auto">
+                {villages
+                  .filter(matchesSearch)
+                  .filter((v) => {
+                    if (villageStatusFilter === "active") return resolveVillageActive(v);
+                    if (villageStatusFilter === "inactive") return !resolveVillageActive(v);
+                    return true;
+                  })
+                  .map((v) => {
+                    const isActive = resolveVillageActive(v);
+                    const vid = String(v.id);
+                    const locObj = v.location && typeof v.location === "object" ? (v.location as Record<string, any>) : null;
+                    const latVal = v.latitude ?? locObj?.latitude;
+                    const lngVal = v.longitude ?? locObj?.longitude;
+                    const hasCoords = Number.isFinite(Number(latVal)) && Number.isFinite(Number(lngVal));
+                    return (
+                      <div key={vid} className="py-2.5 flex flex-wrap items-center justify-between gap-3 text-sm">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 font-semibold text-[#141A16]">
+                            <span>{String(v.name || vid)}</span>
+                            <span className="font-mono text-xs text-[#526058]">{String(v.pincode || "—")}</span>
+                            {v.geofencePolygon && <Badge tone="info">Polygon</Badge>}
+                          </div>
+                          <div className="text-xs text-[#526058]">
+                            {[v.mandal, v.district, v.state].filter(Boolean).join(", ") || "—"}
+                            {v.lgdCode ? ` · LGD ${String(v.lgdCode)}` : ""}
+                            {hasCoords ? ` · ${Number(latVal).toFixed(4)}, ${Number(lngVal).toFixed(4)}` : " · No coords"}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <Badge tone={isActive ? "accent" : "neutral"}>{isActive ? "Active" : "Disabled"}</Badge>
+                          {isActive ? (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={busyVillageId === vid}
+                              onClick={() => {
+                                setDisableReason("");
+                                setDisableTarget(v);
+                              }}
+                            >
+                              <Power size={14} />
+                              Disable
+                            </Button>
+                          ) : (
+                            <Button
+                              size="sm"
+                              loading={busyVillageId === vid}
+                              onClick={() => void handleEnableVillage(v)}
+                            >
+                              <Power size={14} />
+                              Enable
+                            </Button>
+                          )}
+                          <Button size="sm" variant="secondary" onClick={() => openEntityEditor("village", v)}>
+                            <PencilSimple size={14} />
+                            Edit
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            onClick={() => {
+                              setDeleteReason("");
+                              setDeleteTarget(v);
+                            }}
+                          >
+                            <Trash size={14} />
+                            Delete
+                          </Button>
+                        </div>
                       </div>
-                      <div className="text-xs text-[#526058]">
-                        {[v.mandal, v.district, v.state].filter(Boolean).join(", ") || "—"}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Badge tone="accent">{String(v.tier || "Active")}</Badge>
-                      <Button size="sm" variant="secondary" onClick={() => openEntityEditor("village", v)}>
-                        <PencilSimple size={14} />
-                        Edit
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-                {villages.filter(matchesSearch).length === 0 && (
-                  <p className="py-6 text-center text-xs text-[#526058]">No villages found in database.</p>
+                    );
+                  })}
+                {villages
+                  .filter(matchesSearch)
+                  .filter((v) => {
+                    if (villageStatusFilter === "active") return resolveVillageActive(v);
+                    if (villageStatusFilter === "inactive") return !resolveVillageActive(v);
+                    return true;
+                  }).length === 0 && (
+                  <p className="py-6 text-center text-xs text-[#526058]">No matching villages found in database.</p>
                 )}
               </div>
             </div>
@@ -1686,7 +2282,7 @@ export function SupportConfigPage() {
         open={Boolean(editing)}
         title={
           editing
-            ? `Edit ${
+            ? `${editing.mode === "create" ? "Add" : "Edit"} ${
                 editing.kind === "plan"
                   ? "Subscription Plan"
                   : editing.kind.charAt(0).toUpperCase() + editing.kind.slice(1)
@@ -1763,18 +2359,51 @@ export function SupportConfigPage() {
 
             {editing.kind === "village" && (
               <>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#CFE4F2] bg-[#F5FAFD] px-3 py-2 text-xs text-[#0E4A6F]">
+                  <span>
+                    {editing.matchNote || "Refer AP/TS seed data to auto-fill location, mandal, LGD code, and polygon."}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    loading={autoFillingModal}
+                    onClick={() => void handleAutoFillModalFromSeed()}
+                  >
+                    <Sparkle size={14} />
+                    Auto-fill from seed
+                  </Button>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <Input label="Village name" value={String(editing.draft.name || "")} onChange={(e) => updateDraft({ name: e.target.value })} required />
-                  <Input label="Pincode" value={String(editing.draft.pincode || "")} onChange={(e) => updateDraft({ pincode: e.target.value })} maxLength={6} required />
+                  <Input
+                    label="Pincode"
+                    value={String(editing.draft.pincode || "")}
+                    onChange={(e) => updateDraft({ pincode: e.target.value.replace(/\D/g, "").slice(0, 6) })}
+                    maxLength={6}
+                    required
+                  />
                   <Input label="Mandal" value={String(editing.draft.mandal || "")} onChange={(e) => updateDraft({ mandal: e.target.value })} />
-                  <Input label="District" value={String(editing.draft.district || "")} onChange={(e) => updateDraft({ district: e.target.value })} />
-                  <Input label="State" value={String(editing.draft.state || "")} onChange={(e) => updateDraft({ state: e.target.value })} />
+                  <Input label="District" value={String(editing.draft.district || "")} onChange={(e) => updateDraft({ district: e.target.value })} required />
+                  <Input label="State" value={String(editing.draft.state || "")} onChange={(e) => updateDraft({ state: e.target.value })} required />
+                  <Input label="LGD Code" value={String(editing.draft.lgdCode || "")} onChange={(e) => updateDraft({ lgdCode: e.target.value })} placeholder="Auto-filled when matched" />
+                  <Input label="Latitude" type="number" step="any" value={String(editing.draft.latitude ?? "")} onChange={(e) => updateDraft({ latitude: e.target.value })} placeholder="15.2167" required={editing.mode === "create"} />
+                  <Input label="Longitude" type="number" step="any" value={String(editing.draft.longitude ?? "")} onChange={(e) => updateDraft({ longitude: e.target.value })} placeholder="79.9000" required={editing.mode === "create"} />
                   <Input label="Tier" value={String(editing.draft.tier || "")} onChange={(e) => updateDraft({ tier: e.target.value })} placeholder="Tier 3" />
-                  <Input label="Latitude" type="number" step="any" value={String(editing.draft.latitude ?? "")} onChange={(e) => updateDraft({ latitude: e.target.value })} placeholder="15.2167" />
-                  <Input label="Longitude" type="number" step="any" value={String(editing.draft.longitude ?? "")} onChange={(e) => updateDraft({ longitude: e.target.value })} placeholder="79.9000" />
+                  <Select label="Status" value={String(editing.draft.status || "active")} onChange={(e) => updateDraft({ status: e.target.value })}>
+                    <option value="active">Active (Enabled)</option>
+                    <option value="inactive">Disabled</option>
+                  </Select>
                 </div>
+                <VillageMapPreview
+                  name={String(editing.draft.name || "Village")}
+                  latitude={String(editing.draft.latitude ?? "")}
+                  longitude={String(editing.draft.longitude ?? "")}
+                  geofencePolygon={String(editing.draft.geofencePolygonText || "")}
+                  heightClass="h-[220px]"
+                />
                 <label className="block space-y-1 text-xs">
-                  <span className="font-semibold text-[#526058]">GeoJSON Polygon Geofence (optional)</span>
+                  <span className="font-semibold text-[#526058]">GeoJSON Polygon Geofence (auto-filled from LGD seed when available)</span>
                   <textarea
                     rows={4}
                     className="w-full rounded-lg border border-[#D4DDD8] px-3 py-2 font-mono text-xs text-[#1D2B24] focus:border-[#1E6F4E] focus:outline-none"
@@ -1783,10 +2412,6 @@ export function SupportConfigPage() {
                     onChange={(e) => updateDraft({ geofencePolygonText: e.target.value })}
                   />
                 </label>
-                <Select label="Status" value={String(editing.draft.status || "active")} onChange={(e) => updateDraft({ status: e.target.value })}>
-                  <option value="active">Active</option>
-                  <option value="inactive">Inactive</option>
-                </Select>
               </>
             )}
 
@@ -1837,7 +2462,7 @@ export function SupportConfigPage() {
                 Cancel
               </Button>
               <Button type="submit" loading={savingEntity}>
-                {savingEntity ? "Saving..." : "Save changes"}
+                {savingEntity ? "Saving..." : editing.mode === "create" ? "Add Village" : "Save changes"}
               </Button>
             </div>
           </form>
@@ -1845,12 +2470,12 @@ export function SupportConfigPage() {
       </Modal>
       <Modal
         open={directoryOpen}
-        title="Enable Serviceable Villages & Districts from Directory"
-        subtitle="Searches static /india-pincodes-index.json (19,312 all-India entries) with zero database reads. Only enabled records are added to Firestore."
+        title="Add Villages & Districts from Directory"
+        subtitle="Searches /india-pincodes-index.json (19,312 all-India entries) and AP/TS seed datasets with LGD polygons. Adding a village auto-fills pincode, location, and polygon."
         onClose={() => setDirectoryOpen(false)}
       >
         <div className="space-y-3">
-          <div className="flex gap-1.5 border-b border-[#E2E6E1] pb-2">
+          <div className="flex flex-wrap gap-1.5 border-b border-[#E2E6E1] pb-2">
             <button
               type="button"
               onClick={() => setDirectoryTab("villages")}
@@ -1858,7 +2483,22 @@ export function SupportConfigPage() {
                 directoryTab === "villages" ? "bg-[#10182C] text-white" : "bg-[#F7F8F6] text-[#526058]"
               }`}
             >
-              Villages / Pincodes
+              Postal Directory
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDirectoryTab("seed");
+                if (!dirState || (dirState !== "Andhra Pradesh" && dirState !== "Telangana")) {
+                  setDirState("Andhra Pradesh");
+                  setDirDistrict("");
+                }
+              }}
+              className={`rounded-[8px] px-3 py-1.5 text-xs font-semibold ${
+                directoryTab === "seed" ? "bg-[#10182C] text-white" : "bg-[#F7F8F6] text-[#526058]"
+              }`}
+            >
+              AP/TS Seed Villages
             </button>
             <button
               type="button"
@@ -1896,7 +2536,7 @@ export function SupportConfigPage() {
               }}
             >
               <option value="">All states</option>
-              {dirStateOptions.map((s) => (
+              {(directoryTab === "seed" ? ["Andhra Pradesh", "Telangana"] : dirStateOptions).map((s) => (
                 <option key={s} value={s}>
                   {s}
                 </option>
@@ -1921,26 +2561,92 @@ export function SupportConfigPage() {
             placeholder={
               directoryTab === "villages"
                 ? "Search by pincode (e.g. 523105), post office, division, or state..."
-                : "Search by district/division or state/circle..."
+                : directoryTab === "seed"
+                  ? "Search AP/TS seed by village name, pincode, mandal, district, or LGD code..."
+                  : "Search by district/division or state/circle..."
             }
           />
-          {directoryLoading ? (
+          {directoryTab === "seed" ? (
+            seedDirectoryLoading ? (
+              <p className="py-6 text-center text-xs text-[#526058]">Loading AP/TS seed villages with LGD polygons...</p>
+            ) : (
+              <div className="divide-y divide-[#E2E6E1] max-h-[360px] overflow-y-auto">
+                {seedDirectoryRows.map((entry) => {
+                  const existing = findExistingVillage(entry.name, entry.pincode);
+                  const isActive = existing ? resolveVillageActive(existing) : false;
+                  const existingId = existing ? String(existing.id) : "";
+                  return (
+                    <div key={entry.key} className="py-2.5 flex flex-wrap items-center justify-between gap-3 text-sm">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[#141A16]">
+                          <span>{entry.name}</span>
+                          {entry.pincode && <span className="font-mono text-xs text-[#526058]">{entry.pincode}</span>}
+                          {entry.hasLocation && <Badge tone="info">Coords</Badge>}
+                          {entry.hasPolygon && <Badge tone="accent">Polygon</Badge>}
+                        </div>
+                        <div className="text-xs text-[#526058]">
+                          {[entry.mandal, entry.district, entry.state].filter(Boolean).join(" · ")}
+                          {entry.lgdCode ? ` · LGD ${entry.lgdCode}` : ""}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {existing ? (
+                          isActive ? (
+                            <>
+                              <Badge tone="accent">Active</Badge>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => {
+                                  setDirectoryOpen(false);
+                                  setDisableReason("");
+                                  setDisableTarget(existing);
+                                }}
+                              >
+                                Disable
+                              </Button>
+                            </>
+                          ) : (
+                            <>
+                              <Badge tone="neutral">Disabled</Badge>
+                              <Button
+                                size="sm"
+                                loading={busyVillageId === existingId}
+                                onClick={() => void handleEnableVillage(existing)}
+                              >
+                                Enable
+                              </Button>
+                            </>
+                          )
+                        ) : (
+                          <Button size="sm" onClick={() => openAddVillageFromSeedEntry(entry)}>
+                            <Plus size={14} />
+                            Add
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                {seedDirectoryRows.length === 0 && (
+                  <p className="py-6 text-center text-xs text-[#526058]">No matching AP/TS seed villages found.</p>
+                )}
+              </div>
+            )
+          ) : directoryLoading ? (
             <p className="py-6 text-center text-xs text-[#526058]">Loading India postal directory JSON...</p>
           ) : directoryTab === "villages" ? (
             <div className="divide-y divide-[#E2E6E1] max-h-[360px] overflow-y-auto">
               {directoryMatches.map((entry) => {
-                const cleanName =
-                  entry.officeName.replace(/\s+(B\.O|S\.O|H\.O|BO|SO|HO)$/i, "").trim() || entry.officeName.trim();
+                const cleanName = cleanOfficeName(entry.officeName) || entry.officeName.trim();
                 const key = `${cleanName.toLowerCase()}_${entry.pincode}`;
-                const alreadyEnabled = villages.some(
-                  (v) =>
-                    String(v.pincode || "").trim() === entry.pincode &&
-                    String(v.name || "").trim().toLowerCase() === cleanName.toLowerCase(),
-                );
+                const existing = findExistingVillage(cleanName, entry.pincode);
+                const isActive = existing ? resolveVillageActive(existing) : false;
+                const existingId = existing ? String(existing.id) : "";
                 return (
                   <div
                     key={`${entry.pincode}_${entry.officeName}`}
-                    className="py-2.5 flex items-center justify-between gap-3 text-sm"
+                    className="py-2.5 flex flex-wrap items-center justify-between gap-3 text-sm"
                   >
                     <div>
                       <div className="font-semibold text-[#141A16]">
@@ -1950,17 +2656,46 @@ export function SupportConfigPage() {
                         {[entry.division, entry.region, entry.circle].filter(Boolean).join(" · ")}
                       </div>
                     </div>
-                    {alreadyEnabled ? (
-                      <Badge tone="accent">Serviceable</Badge>
-                    ) : (
-                      <Button
-                        size="sm"
-                        loading={enablingKey === key}
-                        onClick={() => void enableVillageFromDirectory(entry)}
-                      >
-                        Enable
-                      </Button>
-                    )}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {existing ? (
+                        isActive ? (
+                          <>
+                            <Badge tone="accent">Active</Badge>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => {
+                                setDirectoryOpen(false);
+                                setDisableReason("");
+                                setDisableTarget(existing);
+                              }}
+                            >
+                              Disable
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            <Badge tone="neutral">Disabled</Badge>
+                            <Button
+                              size="sm"
+                              loading={busyVillageId === existingId}
+                              onClick={() => void handleEnableVillage(existing)}
+                            >
+                              Enable
+                            </Button>
+                          </>
+                        )
+                      ) : (
+                        <Button
+                          size="sm"
+                          loading={enablingKey === key}
+                          onClick={() => void openAddVillageFromPostalEntry(entry)}
+                        >
+                          <Plus size={14} />
+                          Add
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -2003,6 +2738,84 @@ export function SupportConfigPage() {
             </div>
           )}
         </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(disableTarget)}
+        title="Disable Village"
+        subtitle={
+          disableTarget
+            ? `${String(disableTarget.name || disableTarget.id)} (${String(disableTarget.pincode || "—")})`
+            : undefined
+        }
+        onClose={() => !mutatingVillage && setDisableTarget(null)}
+      >
+        {disableTarget && (
+          <form onSubmit={handleConfirmDisableVillage} className="space-y-3">
+            <p className="text-xs text-[#526058]">
+              Disabling marks this village as inactive in Firestore and config-service. Active routes or users
+              referencing it will block deactivation. You can re-enable it at any time.
+            </p>
+            <Input
+              label="Reason (optional audit note)"
+              value={disableReason}
+              onChange={(e) => setDisableReason(e.target.value)}
+              placeholder="Disabled by Support via Location Directory"
+            />
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={mutatingVillage}
+                onClick={() => setDisableTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="danger" loading={mutatingVillage}>
+                {mutatingVillage ? "Disabling..." : "Disable Village"}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(deleteTarget)}
+        title="Delete Village Record"
+        subtitle={
+          deleteTarget
+            ? `${String(deleteTarget.name || deleteTarget.id)} · ID: ${String(deleteTarget.id)}`
+            : undefined
+        }
+        onClose={() => !mutatingVillage && setDeleteTarget(null)}
+      >
+        {deleteTarget && (
+          <form onSubmit={handleConfirmDeleteVillage} className="space-y-3">
+            <div className="rounded-[10px] border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]">
+              This permanently removes <strong>{String(deleteTarget.name || deleteTarget.id)}</strong> from the
+              database. Active routes or users referencing it will block deletion.
+            </div>
+            <Input
+              label="Reason (optional audit note)"
+              value={deleteReason}
+              onChange={(e) => setDeleteReason(e.target.value)}
+              placeholder="Deleted by Support via Location Directory"
+            />
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={mutatingVillage}
+                onClick={() => setDeleteTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="danger" loading={mutatingVillage}>
+                {mutatingVillage ? "Deleting..." : "Confirm Delete"}
+              </Button>
+            </div>
+          </form>
+        )}
       </Modal>
     </WorkspaceLayout>
   );

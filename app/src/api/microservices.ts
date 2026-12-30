@@ -608,7 +608,18 @@ export const rustApi = {
     taxProfiles: Record<string, unknown>[];
     tdsConfigurations: Record<string, unknown>[];
   }>("/v1/config/catalog"),
-  upsertVillage: (id: string, body: Record<string, unknown>) => api.put(`/v1/config/villages/${encodeURIComponent(id)}`, body),
+  upsertVillage: (id: string, body: Record<string, unknown>) =>
+    api.put(`/v1/config/geo/${encodeURIComponent(id)}`, body),
+  deactivateVillage: (id: string, reason: string) =>
+    api.post<{ success: boolean; villageId: string; isActive: boolean }>(
+      `/v1/villages/${encodeURIComponent(id)}/deactivate`,
+      { reason },
+    ),
+  deleteVillage: (id: string, reason?: string) =>
+    api.delete<{ success: boolean; villageId: string; deleted: boolean }>(
+      `/v1/villages/${encodeURIComponent(id)}`,
+      reason ? { reason } : undefined,
+    ),
   requestVillage: (body: Record<string, unknown>) => api.post("/v1/config/village-requests", body),
   approveVillageRequest: (id: string) => api.post(`/v1/config/village-requests/${encodeURIComponent(id)}:approve`, {}),
   rejectVillageRequest: (id: string, body: Record<string, unknown>) =>

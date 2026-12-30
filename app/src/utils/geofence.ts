@@ -21,11 +21,36 @@ export function haversineDistanceMeters(a: LatLng, b: LatLng): number {
 }
 
 /**
+ * Parses a GeoJSON Polygon stored either as an object or as a JSON string
+ * (Firestore does not support nested arrays like `coordinates: [[[lng, lat]]]`).
+ */
+export function parseGeoJsonPolygon(raw: unknown): GeoJsonPolygon | undefined {
+  if (!raw) return undefined;
+  let candidate: unknown = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    try {
+      candidate = JSON.parse(trimmed);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!candidate || typeof candidate !== "object") return undefined;
+  const poly = candidate as GeoJsonPolygon;
+  if (poly.type !== "Polygon" || !Array.isArray(poly.coordinates?.[0]) || poly.coordinates[0].length < 4) {
+    return undefined;
+  }
+  return poly;
+}
+
+/**
  * Ray-casting point-in-polygon test against a GeoJSON Polygon outer ring (`[lng, lat]`).
  * Returns true if `point` lies inside the polygon.
  */
-export function isPointInGeoJsonPolygon(point: LatLng, polygon?: GeoJsonPolygon): boolean {
-  const ring = polygon?.type === "Polygon" ? polygon.coordinates?.[0] : undefined;
+export function isPointInGeoJsonPolygon(point: LatLng, polygon?: GeoJsonPolygon | string | null): boolean {
+  const parsed = parseGeoJsonPolygon(polygon);
+  const ring = parsed?.coordinates?.[0];
   if (!ring || ring.length < 4) return false;
 
   let inside = false;
@@ -55,11 +80,12 @@ export function isPointInGeoJsonPolygon(point: LatLng, polygon?: GeoJsonPolygon)
 export function hasArrivedAtVillage(
   driverLocation: LatLng,
   center: LatLng,
-  geofencePolygon?: GeoJsonPolygon,
+  geofencePolygon?: GeoJsonPolygon | string | null,
 ): boolean {
-  const outer = geofencePolygon?.type === "Polygon" ? geofencePolygon.coordinates?.[0] : undefined;
+  const parsed = parseGeoJsonPolygon(geofencePolygon);
+  const outer = parsed?.coordinates?.[0];
   if (outer && outer.length >= 4) {
-    return isPointInGeoJsonPolygon(driverLocation, geofencePolygon);
+    return isPointInGeoJsonPolygon(driverLocation, parsed);
   }
   return haversineDistanceMeters(driverLocation, center) <= 500;
 }

@@ -128,6 +128,18 @@ impl BridgeClient {
         Ok(data.get("item").cloned())
     }
 
+    pub async fn delete_doc(&self, collection: &str, doc_id: &str) -> Result<bool, String> {
+        let path = format!("/v1/bridge/firestore/{}/{}", collection, doc_id);
+        let (status, data) = self.request(reqwest::Method::DELETE, &path, None).await?;
+        if status == 404 {
+            return Ok(false);
+        }
+        if status >= 400 {
+            return Err(format!("Bridge returned status {}: {}", status, data));
+        }
+        Ok(true)
+    }
+
     pub async fn get_collection(&self, collection: &str, limit: usize) -> Result<Vec<Value>, String> {
         let path = format!("/v1/bridge/firestore/{}?limit={}", collection, limit);
         let (status, data) = self.request(reqwest::Method::GET, &path, None).await?;
