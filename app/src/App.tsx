@@ -106,6 +106,16 @@ const SupportAuditPage = lazy(() =>
   import("@/pages/support/SupportPages").then((m) => ({ default: m.SupportAuditPage })),
 );
 
+const ShopProfilePage = lazy(() =>
+  import("@/pages/auth/BusinessProfiles").then((m) => ({ default: m.ShopProfilePage })),
+);
+const VehicleProfilePage = lazy(() =>
+  import("@/pages/auth/BusinessProfiles").then((m) => ({ default: m.VehicleProfilePage })),
+);
+const CompanyProfilePage = lazy(() =>
+  import("@/pages/auth/BusinessProfiles").then((m) => ({ default: m.CompanyProfilePage })),
+);
+
 function RoleSwitchRoute({ handlers }: { handlers: Partial<Record<UserRole, ReactNode>> }) {
   const { role } = useSession();
   return (
@@ -205,6 +215,9 @@ export function App() {
         <Route path="/signup" element={<Navigate to="/suppliers" replace />} />
         <Route path="/unauthorized" element={<UnauthorizedPage />} />
         <Route path="/profile" element={<AccountGuard><ProfilePage /></AccountGuard>} />
+        <Route path="/shop-profile" element={<Guard app="merchant"><ShopProfilePage /></Guard>} />
+        <Route path="/vehicle-profile" element={<Guard app="vehicle"><VehicleProfilePage /></Guard>} />
+        <Route path="/company-profile" element={<Guard app="supplier"><CompanyProfilePage /></Guard>} />
         <Route path="/alerts" element={<AccountGuard><NotificationsPage /></AccountGuard>} />
         <Route path="/notifications" element={<Navigate to="/alerts" replace />} />
         <Route path="/notifications/preferences" element={<AccountGuard><NotificationPreferencesPage /></AccountGuard>} />

@@ -24,16 +24,19 @@ function key(uid: string) {
 }
 
 function load(uid: string): CartState | null {
+  if (!uid) return null;
   try {
     const raw = localStorage.getItem(key(uid));
-    return raw ? (JSON.parse(raw) as CartState) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CartState;
+    return parsed?.uid === uid ? parsed : null;
   } catch {
     return null;
   }
 }
 
 function persist(cart: CartState | null) {
-  if (!cart) return;
+  if (!cart || !cart.uid) return;
   localStorage.setItem(key(cart.uid), JSON.stringify(cart));
 }
 
@@ -50,9 +53,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [cart, setCart] = useState<CartState | null>(null);
   const hydrate = useCallback((uid: string) => setCart(load(uid)), []);
   const clear = useCallback(() => {
-    if (cart) localStorage.removeItem(key(cart.uid));
-    setCart(null);
-  }, [cart]);
+    setCart((prev) => {
+      if (prev?.uid) localStorage.removeItem(key(prev.uid));
+      return null;
+    });
+  }, []);
   const setContext = useCallback((next: Omit<CartState, "lines">) => {
     setCart((prev) => {
       const keep = prev && prev.gigId === next.gigId && prev.uid === next.uid ? prev.lines : [];

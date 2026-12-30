@@ -249,21 +249,25 @@ async fn handle_health(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 async fn handle_financial_report(State(state): State<AppState>) -> impl IntoResponse {
-    let total_entries: i64 = match state.pool.get() {
-        Ok(conn) => conn.query_row("SELECT COUNT(*) FROM journal_entries", [], |r| r.get(0)).unwrap_or(0),
-        Err(_) => 0,
-    };
-    let total_amount: f64 = match state.pool.get() {
-        Ok(conn) => conn.query_row("SELECT COALESCE(SUM(amount), 0) FROM journal_entries", [], |r| r.get(0)).unwrap_or(0.0),
-        Err(_) => 0.0,
+    let (total_entries, total_debit, total_credit): (i64, f64, f64) = match state.pool.get() {
+        Ok(conn) => conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(debit), 0.0), COALESCE(SUM(credit), 0.0) FROM journal_entries",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap_or((0, 0.0, 0.0)),
+        Err(_) => (0, 0.0, 0.0),
     };
     Json(json!({
         "success": true,
         "summary": {
             "totalEntries": total_entries,
-            "totalRevenueInr": total_amount,
-            "settledInr": total_amount,
-            "pendingPayoutsInr": 0.0
+            "totalDebitInr": total_debit,
+            "totalCreditInr": total_credit,
+            "totalRevenueInr": total_credit,
+            "settledInr": total_credit,
+            "pendingPayoutsInr": (total_debit - total_credit).max(0.0)
         }
     }))
 }

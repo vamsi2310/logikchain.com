@@ -9,6 +9,7 @@ import {
   WarningCircle,
   WifiSlash,
 } from "@phosphor-icons/react";
+import { api } from "@/api/client";
 import { rustApi } from "@/api/microservices";
 import { formatAppError } from "@/api/errors";
 import { useToast } from "@/state/toast";
@@ -40,8 +41,15 @@ export function DriverActiveJourney({
   const [arrivedBanner, setArrivedBanner] = useState<boolean>(false);
   const [showTimeline, setShowTimeline] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<boolean>(false);
+  const [showProblemForm, setShowProblemForm] = useState<boolean>(false);
+  const [problemType, setProblemType] = useState<string>("vehicle_breakdown");
+  const [problemReason, setProblemReason] = useState<string>("");
+  const [suspendOnProblem, setSuspendOnProblem] = useState<boolean>(true);
+  const [problemError, setProblemError] = useState<string | null>(null);
+  const [submittingProblem, setSubmittingProblem] = useState<boolean>(false);
   const [routeMetrics, setRouteMetrics] = useState<{ distanceText: string; durationText: string } | null>(null);
   const reportedArrivalRef = useRef<Set<string>>(new Set());
+  const geofenceStageRef = useRef<Map<string, "arriving" | "reached" | "left">>(new Map());
   const latestLocationRef = useRef<{ lat: number; lng: number; accuracyMeters?: number; heading?: number } | null>(null);
 
   const stops = gig.stops || [];
@@ -90,18 +98,50 @@ export function DriverActiveJourney({
     if (!driverLocation || !activeStop || gig.status !== "in_transit") return;
     const arrived = hasArrivedAtVillage(driverLocation, activeStop.location, activeStop.geofencePolygon);
     setArrivedBanner(arrived);
-    if (arrived && !reportedArrivalRef.current.has(activeStop.villageId) && isOnline) {
-      reportedArrivalRef.current.add(activeStop.villageId);
-      void rustApi
-        .postGeofenceEvent(gig.id, {
-          villageId: activeStop.villageId,
-          eventType: "enter",
+    if (!isOnline) return;
+
+    const villageId = activeStop.villageId;
+    const stage = geofenceStageRef.current.get(villageId);
+
+    if (arrived && !reportedArrivalRef.current.has(villageId)) {
+      reportedArrivalRef.current.add(villageId);
+      const sendEvent = async (event: "arriving" | "reached") => {
+        await api.post(`/v1/gigs/${encodeURIComponent(gig.id)}/geofence-event`, {
+          villageId,
+          event,
+          driverLocation,
+          idempotencyKey: crypto.randomUUID(),
+        });
+        geofenceStageRef.current.set(villageId, event);
+      };
+
+      void (async () => {
+        try {
+          if (!stage) {
+            await sendEvent("arriving");
+          }
+          if (geofenceStageRef.current.get(villageId) === "arriving") {
+            await sendEvent("reached");
+          }
+        } catch (err) {
+          push(formatAppError(err, "Geofence update").message, "error");
+        }
+      })();
+    } else if (!arrived && stage === "reached") {
+      geofenceStageRef.current.set(villageId, "left");
+      void api
+        .post(`/v1/gigs/${encodeURIComponent(gig.id)}/geofence-event`, {
+          villageId,
+          event: "left",
           driverLocation,
           idempotencyKey: crypto.randomUUID(),
         })
-        .catch(() => {});
+        .catch((err) => {
+          geofenceStageRef.current.set(villageId, "reached");
+          push(formatAppError(err, "Geofence departure update").message, "error");
+        });
     }
-  }, [driverLocation, activeStop, gig.id, gig.status, isOnline]);
+  }, [driverLocation, activeStop, gig.id, gig.status, isOnline, push]);
 
   // Continuous periodic GPS location tracking during active in_transit gigs
   // (best-effort background updates where the browser permits; stops on completed/suspended)
@@ -248,6 +288,61 @@ export function DriverActiveJourney({
     applyVillageOrdersUpdate(nextOrders);
   }
 
+  async function handleReportProblemSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setProblemError(null);
+    const trimmed = problemReason.trim();
+    if (!trimmed) {
+      setProblemError("Please describe the breakdown or problem before submitting.");
+      return;
+    }
+    if (!isOnline) {
+      setProblemError("Active internet connection is required to report a problem.");
+      return;
+    }
+    setSubmittingProblem(true);
+    try {
+      await rustApi.reportGigProblem(gig.id, {
+        problemType,
+        description: trimmed,
+        reason: trimmed,
+        suspendGig: suspendOnProblem,
+        driverLocation: driverLocation ?? undefined,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      if (suspendOnProblem) {
+        onGigUpdated({
+          ...gig,
+          status: "suspended",
+          suspensionReason: trimmed,
+          suspendedByRole: "vehicle",
+        });
+      }
+      setShowProblemForm(false);
+      setProblemReason("");
+      push(
+        suspendOnProblem
+          ? "Problem reported and gig suspended. Supplier and Support have been notified."
+          : "Problem reported. Supplier and Support have been notified.",
+        "success",
+      );
+    } catch (err) {
+      const msg = formatAppError(err, "Report problem").message;
+      setProblemError(msg);
+      push(msg, "error");
+    } finally {
+      setSubmittingProblem(false);
+    }
+  }
+
+  const activeVillagePending = useMemo(
+    () =>
+      activeStop
+        ? orders.filter((o) => o.villageId === activeStop.villageId && o.deliveryStatus === "pending").length
+        : 0,
+    [orders, activeStop],
+  );
+
   if (!activeStop) {
     return (
       <Card className="p-4 space-y-3">
@@ -258,11 +353,6 @@ export function DriverActiveJourney({
       </Card>
     );
   }
-
-  const activeVillagePending = useMemo(
-    () => orders.filter((o) => o.villageId === activeStop.villageId && o.deliveryStatus === "pending").length,
-    [orders, activeStop.villageId],
-  );
 
   return (
     <div className="space-y-4">
@@ -312,6 +402,20 @@ export function DriverActiveJourney({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              className="min-h-[44px]"
+              disabled={!isOnline || gig.status === "completed"}
+              onClick={() => {
+                setProblemError(null);
+                setShowProblemForm((v) => !v);
+              }}
+            >
+              <WarningCircle size={15} />
+              Report Problem
+            </Button>
             <Button type="button" variant="secondary" size="sm" onClick={() => setShowTimeline((v) => !v)}>
               <ListChecks size={15} />
               {showTimeline ? "Hide Timeline" : "Route Timeline"}
@@ -352,6 +456,110 @@ export function DriverActiveJourney({
           </div>
         </div>
       </Card>
+
+      {/* Inline Breakdown / Problem Report Modal */}
+      {showProblemForm && (
+        <Card className="p-4 space-y-3 border-[#F4C7C3] bg-[#FDF2F2]">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#B3261E] flex items-center gap-1.5">
+                <WarningCircle size={16} />
+                Report Breakdown / Journey Problem
+              </h3>
+              <p className="text-xs text-[#7A271A]">
+                Notifies your Supplier and Support team immediately. A reason is required.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="min-h-[44px]"
+              onClick={() => {
+                setProblemError(null);
+                setShowProblemForm(false);
+              }}
+            >
+              Close
+            </Button>
+          </div>
+          {problemError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-[#F4C7C3] bg-white px-3 py-2 text-xs font-medium text-[#B3261E]"
+            >
+              {problemError}
+            </div>
+          )}
+          <form onSubmit={(e) => void handleReportProblemSubmit(e)} className="space-y-3 text-xs">
+            <div className="space-y-1">
+              <label htmlFor="driver-problem-type" className="block font-semibold text-[#1D2B24]">
+                Problem Type
+              </label>
+              <select
+                id="driver-problem-type"
+                value={problemType}
+                onChange={(e) => setProblemType(e.target.value)}
+                className="min-h-[44px] w-full sm:w-72 rounded-md border border-[#E0B8B4] bg-white px-3 py-2 text-xs text-[#1D2B24]"
+              >
+                <option value="vehicle_breakdown">Vehicle Breakdown</option>
+                <option value="traffic_delay">Traffic / Route Delay</option>
+                <option value="road_blocked">Road Blocked / Weather</option>
+                <option value="cargo_damage">Cargo / Item Issue</option>
+                <option value="medical_emergency">Medical Emergency</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="driver-problem-reason" className="block font-semibold text-[#1D2B24]">
+                Reason / Description *
+              </label>
+              <textarea
+                id="driver-problem-reason"
+                required
+                rows={3}
+                value={problemReason}
+                onChange={(e) => setProblemReason(e.target.value)}
+                placeholder="Describe what happened, your approximate location, and whether backup is needed..."
+                className="w-full rounded-md border border-[#E0B8B4] bg-white px-3 py-2 text-xs text-[#1D2B24]"
+              />
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-[#1D2B24] cursor-pointer min-h-[44px]">
+              <input
+                type="checkbox"
+                checked={suspendOnProblem}
+                onChange={(e) => setSuspendOnProblem(e.target.checked)}
+                className="h-4 w-4 accent-[#B3261E]"
+              />
+              <span>Pause / suspend this gig until resolved</span>
+            </label>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="min-h-[44px]"
+                onClick={() => {
+                  setProblemError(null);
+                  setShowProblemForm(false);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="danger"
+                size="sm"
+                className="min-h-[44px]"
+                loading={submittingProblem}
+                disabled={!isOnline || !problemReason.trim()}
+              >
+                Submit Report
+              </Button>
+            </div>
+          </form>
+        </Card>
+      )}
 
       {/* Route Timeline Drawer */}
       {showTimeline && (

@@ -60,6 +60,7 @@ const DEFAULT_CORS_ORIGINS = [
     'https://logikchain-com.web.app',
     'https://logikchain-com.firebaseapp.com',
     'https://logikchain.com',
+    'https://www.logikchain.com',
     'https://test.logikchain.com',
 ];
 const configuredOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
@@ -92,6 +93,8 @@ app.use((0, cors_1.default)({
         'X-Client-Platform',
         'X-Client-Version',
         'X-Correlation-Id',
+        'X-Geofence-Telemetry',
+        'x-geofence-telemetry',
         'X-Supplier-Context',
         'X-User-Role',
         'X-User-Uid',
@@ -116,7 +119,7 @@ app.use((req, res, next) => {
 });
 // FEAT-10.04 Support-as-Supplier Proxy Middleware
 function supplierProxyMiddleware(req, res, next) {
-    const userRole = req.user?.role || req.headers['x-user-role'];
+    const userRole = req.user?.role;
     const supplierContext = req.headers['x-supplier-context'];
     const path = req.originalUrl || req.url;
     if (userRole === 'support') {
@@ -290,10 +293,21 @@ app.get('/health/services', async (req, res) => {
                     collection: svc.firestoreCollection,
                     status: fbStatus,
                     isListening: data.sync?.isListening ?? (isOk && svc.id !== 'gateway'),
+                    contractVersion: data.sync?.contractVersion || (svc.id === 'gateway' ? 'v2' : 'v1'),
+                    capabilities: data.sync?.capabilities || {
+                        inboundUpsert: false,
+                        inboundDelete: false,
+                        startupHydration: false,
+                        reconcileEndpoint: false,
+                    },
+                    pendingOutbox: data.sync?.pendingOutbox ?? 0,
                     outboxSynced: data.sync?.totalOutboxSynced ?? 0,
                     storageSynced: data.sync?.totalStorageSynced ?? 0,
                     inboundSynced: data.sync?.totalInboundSynced ?? 0,
+                    inboundDeletes: data.sync?.totalInboundDeletes ?? 0,
+                    reconcileRuns: data.sync?.reconcileRuns ?? 0,
                     errorsCount: data.sync?.errorsCount ?? 0,
+                    lastReconcileAt: data.sync?.lastReconcileAt ?? null,
                     lastSyncAt: data.sync?.lastSyncAt ?? null,
                 },
             };
@@ -328,10 +342,21 @@ app.get('/health/services', async (req, res) => {
                     collection: svc.firestoreCollection,
                     status: 'disconnected',
                     isListening: false,
+                    contractVersion: 'v1',
+                    capabilities: {
+                        inboundUpsert: false,
+                        inboundDelete: false,
+                        startupHydration: false,
+                        reconcileEndpoint: false,
+                    },
+                    pendingOutbox: 0,
                     outboxSynced: 0,
                     storageSynced: 0,
                     inboundSynced: 0,
+                    inboundDeletes: 0,
+                    reconcileRuns: 0,
                     errorsCount: 0,
+                    lastReconcileAt: null,
                     lastSyncAt: null,
                     error: 'Service unreachable',
                 },
@@ -363,6 +388,38 @@ const SERVICE_TARGETS = {
     governance: process.env.GOVERNANCE_SERVICE_URL || 'http://localhost:4011',
     socialConnect: process.env.SOCIAL_CONNECT_SERVICE_URL || 'http://localhost:4012',
 };
+// Short TTL cache for resolving supplierId/status when absent from Firebase custom claims
+const userContextCache = new Map();
+async function resolveSupplierContext(uid, role) {
+    if (!uid || role !== 'supplier')
+        return {};
+    const cached = userContextCache.get(uid);
+    if (cached && cached.expiresAt > Date.now()) {
+        return { supplierId: cached.supplierId, status: cached.status };
+    }
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 1500);
+        const resp = await fetch(`${SERVICE_TARGETS.identity}/v1/users/me`, {
+            headers: { 'x-user-uid': uid, 'x-user-role': role },
+            signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (!resp.ok)
+            return {};
+        const data = await resp.json().catch(() => ({}));
+        const user = data?.user || {};
+        const rawSupId = user.supplier_id || user.supplierId;
+        const supplierId = typeof rawSupId === 'string' && rawSupId.trim() ? rawSupId.trim() : undefined;
+        const rawStatus = user.status;
+        const status = typeof rawStatus === 'string' && rawStatus.trim() ? rawStatus.trim() : undefined;
+        userContextCache.set(uid, { supplierId, status, expiresAt: Date.now() + 60_000 });
+        return { supplierId, status };
+    }
+    catch {
+        return {};
+    }
+}
 // Helper to construct microservice proxy (preserves full /v1/... path expected by Rust Axum services)
 function proxyFor(targetUrl, _pathPrefix) {
     const proxy = (0, http_proxy_middleware_1.createProxyMiddleware)({
@@ -389,7 +446,16 @@ function proxyFor(targetUrl, _pathPrefix) {
                     if (req.user) {
                         proxyReq.setHeader('x-user-uid', req.user.uid);
                         proxyReq.setHeader('x-user-role', req.user.role);
-                        proxyReq.setHeader('x-user-status', req.user.status || 'approved');
+                        const rawStatus = req.resolvedUserStatus || req.user.status || 'approved';
+                        const normalizedStatus = rawStatus === 'active' ? 'approved' : rawStatus;
+                        proxyReq.setHeader('x-user-status', normalizedStatus);
+                        const effectiveSupplierId = req.headers['x-supplier-context'] ||
+                            req.user.supplierId ||
+                            req.resolvedSupplierId ||
+                            (req.user.role === 'supplier' ? req.user.uid : '');
+                        if (effectiveSupplierId) {
+                            proxyReq.setHeader('x-supplier-id', String(effectiveSupplierId));
+                        }
                     }
                 }
                 if (req.headers['x-supplier-context']) {
@@ -410,6 +476,13 @@ function proxyFor(targetUrl, _pathPrefix) {
         },
     });
     return async (req, res, next) => {
+        if (req.user?.role === 'supplier' && !req.headers['x-supplier-context'] && !req.user.supplierId) {
+            const ctx = await resolveSupplierContext(req.user.uid, req.user.role);
+            if (ctx.supplierId)
+                req.resolvedSupplierId = ctx.supplierId;
+            if (ctx.status)
+                req.resolvedUserStatus = ctx.status;
+        }
         const idToken = await getCloudRunIdToken(targetUrl);
         if (idToken) {
             req.cloudRunIdToken = idToken;
@@ -417,8 +490,17 @@ function proxyFor(targetUrl, _pathPrefix) {
         return proxy(req, res, next);
     };
 }
+const requireApprovedSupport = (req, res, next) => {
+    const status = req.user?.status;
+    if (req.user?.role !== 'support' || (status && status !== 'approved' && status !== 'active')) {
+        return res.status(403).json({
+            error: { code: 'SUPPORT_ROLE_REQUIRED', message: 'Approved support role required.' },
+        });
+    }
+    return next();
+};
 // Trigger manual outbox sync on a specific downstream microservice
-app.post('/health/services/:id/sync', async (req, res) => {
+app.post('/health/services/:id/sync', common_1.appCheckMiddleware, (0, common_1.authMiddleware)(['support']), requireApprovedSupport, async (req, res) => {
     const id = req.params.id;
     const target = SERVICE_TARGETS[id];
     if (!target) {
@@ -438,14 +520,46 @@ app.post('/health/services/:id/sync', async (req, res) => {
         return res.status(502).json({ error: { code: 'BAD_GATEWAY', message: `Could not trigger sync on ${id}` } });
     }
 });
+// Trigger on-demand Sync Contract v2 Firestore -> SQLite reconcile on a microservice
+app.post('/health/services/:id/reconcile', common_1.appCheckMiddleware, (0, common_1.authMiddleware)(['support']), requireApprovedSupport, async (req, res) => {
+    const id = req.params.id;
+    const target = SERVICE_TARGETS[id];
+    if (!target) {
+        return res.status(404).json({ error: { code: 'NOT_FOUND', message: `Unknown service '${req.params.id}'` } });
+    }
+    try {
+        const headers = {};
+        const idToken = await getCloudRunIdToken(target);
+        if (idToken) {
+            headers['Authorization'] = `Bearer ${idToken}`;
+        }
+        const resp = await fetch(`${target}/internal/reconcile`, { method: 'POST', headers });
+        const data = await resp.json().catch(() => ({}));
+        return res.status(resp.status).json({ service: id, ...data });
+    }
+    catch {
+        return res.status(502).json({ error: { code: 'BAD_GATEWAY', message: `Could not trigger reconcile on ${id}` } });
+    }
+});
 // Public or Webhook routes (no Auth required)
 app.use('/api/v1/payments/webhook', proxyFor(SERVICE_TARGETS.payments, '/api/v1/payments'));
 app.use('/v1/webhooks/gateway', proxyFor(SERVICE_TARGETS.payments, '/v1'));
 app.use('/v1/webhooks/payout-settlement', proxyFor(SERVICE_TARGETS.payouts, '/v1'));
 app.use('/api/v1/social/webhook', proxyFor(SERVICE_TARGETS.socialConnect, '/api/v1/social'));
-app.use('/api/v1/config/catalog', proxyFor(SERVICE_TARGETS.config, '/api/v1/config'));
-app.use('/v1/config/catalog', proxyFor(SERVICE_TARGETS.config, '/v1/config'));
+app.get(['/api/v1/config/catalog', '/api/v1/config/catalog/*'], proxyFor(SERVICE_TARGETS.config, '/api/v1/config'));
+app.get(['/v1/config/catalog', '/v1/config/catalog/*'], proxyFor(SERVICE_TARGETS.config, '/v1/config'));
+app.get(['/api/v1/config/categories', '/api/v1/config/categories/*'], proxyFor(SERVICE_TARGETS.config, '/api/v1/config'));
+app.get(['/v1/config/categories', '/v1/config/categories/*'], proxyFor(SERVICE_TARGETS.config, '/v1/config'));
+app.get(['/api/v1/config/units', '/api/v1/config/units/*'], proxyFor(SERVICE_TARGETS.config, '/api/v1/config'));
+app.get(['/v1/config/units', '/v1/config/units/*'], proxyFor(SERVICE_TARGETS.config, '/v1/config'));
 app.use('/v1/config/hierarchy', proxyFor(SERVICE_TARGETS.config, '/v1/config'));
+app.get('/api/v1/config/plans', proxyFor(SERVICE_TARGETS.config, '/api/v1/config'));
+app.get('/v1/config/plans', proxyFor(SERVICE_TARGETS.config, '/v1/config'));
+// Pre-login OTP cooldown / lockout checks (called before Firebase Auth token exists)
+app.post('/v1/auth/otp/check', common_1.appCheckMiddleware, proxyFor(SERVICE_TARGETS.identity, '/v1'));
+app.post('/v1/auth/otp/attempt', common_1.appCheckMiddleware, proxyFor(SERVICE_TARGETS.identity, '/v1'));
+app.post('/api/v1/auth/otp/check', common_1.appCheckMiddleware, proxyFor(SERVICE_TARGETS.identity, '/v1'));
+app.post('/api/v1/auth/otp/attempt', common_1.appCheckMiddleware, proxyFor(SERVICE_TARGETS.identity, '/v1'));
 // Protected Routes: Require App Check (Web/Android/iOS) + Firebase Auth + Support Proxy Check
 const protectedMiddlewares = [common_1.appCheckMiddleware, (0, common_1.authMiddleware)(), supplierProxyMiddleware];
 // Identity Service (:4001)
@@ -454,18 +568,27 @@ app.use('/api/v1/auth', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity,
 app.use('/api/v1/identity', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/api/v1/identity'));
 app.use('/v1/users', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
 app.use('/v1/buyers', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
+app.use('/v1/suppliers/:supplierId/dashboard', protectedMiddlewares, proxyFor(SERVICE_TARGETS.finance, '/v1'));
+app.use('/v1/suppliers/:supplierId/inventory', protectedMiddlewares, proxyFor(SERVICE_TARGETS.pamphlet, '/v1'));
 app.use('/v1/suppliers', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
 app.use('/v1/merchants', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
+app.use('/v1/merchant/calendar', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
 app.use('/v1/devices', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
 app.use('/v1/me', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
 // Orders Service (:4002)
 app.use('/api/v1/orders', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/api/v1/orders'));
 app.use('/v1/orders', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/v1'));
+app.use('/api/v1/delivery-submissions', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/api/v1/delivery-submissions'));
+app.use('/v1/delivery-submissions', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/v1'));
 app.use('/api/v1/merchant-orders', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/api/v1/merchant-orders'));
 app.use('/v1/merchant-orders', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/v1'));
+app.use('/v1/merchant/wholesale-orders', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/v1'));
+app.use('/v1/merchant/retail-orders/:orderId/collect-cash', protectedMiddlewares, proxyFor(SERVICE_TARGETS.cash, '/v1'));
+app.use('/v1/merchant/retail-orders', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/v1'));
 // Gigs Service (:4003)
 app.use('/api/v1/gigs', protectedMiddlewares, proxyFor(SERVICE_TARGETS.gigs, '/api/v1/gigs'));
 app.use('/v1/gigs', protectedMiddlewares, proxyFor(SERVICE_TARGETS.gigs, '/v1'));
+app.use('/v1/merchant/gigs', protectedMiddlewares, proxyFor(SERVICE_TARGETS.gigs, '/v1'));
 app.use('/api/v1/routes', protectedMiddlewares, proxyFor(SERVICE_TARGETS.gigs, '/api/v1'));
 app.use('/v1/routes', protectedMiddlewares, proxyFor(SERVICE_TARGETS.gigs, '/v1'));
 // Pamphlet & Inventory Service (:4004)
@@ -512,14 +635,144 @@ app.use('/v1/credit-notes', protectedMiddlewares, proxyFor(SERVICE_TARGETS.finan
 // Config Service (:4010)
 app.use('/v1/config', protectedMiddlewares, proxyFor(SERVICE_TARGETS.config, '/v1'));
 app.use('/api/v1/config', protectedMiddlewares, proxyFor(SERVICE_TARGETS.config, '/api/v1/config'));
+app.use('/v1/villages', protectedMiddlewares, proxyFor(SERVICE_TARGETS.config, '/v1'));
 app.use('/v1/entitlements', protectedMiddlewares, proxyFor(SERVICE_TARGETS.config, '/v1'));
 app.use('/v1/subscriptions', protectedMiddlewares, proxyFor(SERVICE_TARGETS.config, '/v1'));
 app.use('/api/v1/subscriptions', protectedMiddlewares, proxyFor(SERVICE_TARGETS.config, '/api/v1'));
+// Public Aggregate Stats (001-website-home-page) — zero PII, vehicle numbers, or gig details
+let publicStatsCache = null;
+app.get('/v1/public/stats', async (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=60');
+    if (publicStatsCache && publicStatsCache.expiresAt > Date.now()) {
+        return res.status(200).json(publicStatsCache.data);
+    }
+    try {
+        const internalHeaders = { 'x-user-role': 'support', 'x-user-status': 'approved' };
+        const [supRes, geoRes, ordRes, usersRes] = await Promise.allSettled([
+            fetch(`${SERVICE_TARGETS.identity}/v1/suppliers`, { headers: internalHeaders }),
+            fetch(`${SERVICE_TARGETS.config}/v1/config/geo`, { headers: internalHeaders }),
+            fetch(`${SERVICE_TARGETS.orders}/v1/orders`, { headers: internalHeaders }),
+            fetch(`${SERVICE_TARGETS.identity}/v1/users?role=merchant`, { headers: internalHeaders }),
+        ]);
+        let suppliersCount = 0;
+        if (supRes.status === 'fulfilled' && supRes.value.ok) {
+            const json = await supRes.value.json().catch(() => ({}));
+            const list = Array.isArray(json.suppliers) ? json.suppliers : [];
+            suppliersCount = list.length;
+        }
+        let districtsServedCount = 0;
+        if (geoRes.status === 'fulfilled' && geoRes.value.ok) {
+            const json = await geoRes.value.json().catch(() => ({}));
+            const villages = Array.isArray(json.villages) ? json.villages : [];
+            const districts = new Set(villages.map((v) => String(v.district || v.districtId || '').trim().toLowerCase()).filter(Boolean));
+            districtsServedCount = districts.size;
+        }
+        let merchantsCount = 0;
+        if (usersRes.status === 'fulfilled' && usersRes.value.ok) {
+            const json = await usersRes.value.json().catch(() => ({}));
+            const list = Array.isArray(json.users) ? json.users : [];
+            merchantsCount = list.filter((u) => String(u.role || '') === 'merchant').length;
+        }
+        let ordersServedCount = 0;
+        if (ordRes.status === 'fulfilled' && ordRes.value.ok) {
+            const json = await ordRes.value.json().catch(() => ({}));
+            const list = Array.isArray(json.orders) ? json.orders : [];
+            ordersServedCount = list.length;
+        }
+        const payload = {
+            suppliersCount,
+            districtsServedCount,
+            merchantsCount,
+            ordersServedCount,
+            updatedAt: new Date().toISOString(),
+        };
+        publicStatsCache = { data: payload, expiresAt: Date.now() + 60_000 };
+        return res.status(200).json(payload);
+    }
+    catch {
+        return res.status(200).json({
+            suppliersCount: 0,
+            districtsServedCount: 0,
+            merchantsCount: 0,
+            ordersServedCount: 0,
+            updatedAt: new Date().toISOString(),
+        });
+    }
+});
+// Support Portal Unified Entity Search & Financial Queue (002-support-agent-portal)
+app.use('/v1/inventory', protectedMiddlewares, proxyFor(SERVICE_TARGETS.pamphlet, '/v1'));
+app.use('/v1/shops', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
+app.use('/v1/vehicles', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
+app.use('/api/v1/support/users', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/api/v1/support/users'));
+app.use('/v1/support/users', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
+app.use('/v1/support/financial-queue', protectedMiddlewares, proxyFor(SERVICE_TARGETS.payouts, '/v1'));
+app.get('/v1/support/entities/:type', ...protectedMiddlewares, async (req, res) => {
+    if (req.user?.role !== 'support' || (req.user?.status && req.user.status !== 'approved')) {
+        return res.status(403).json({
+            error: { code: 'SUPPORT_ROLE_REQUIRED', message: 'Support role required.' },
+        });
+    }
+    const entityType = String(req.params.type || '').toLowerCase();
+    const routeMap = {
+        inventory: { target: SERVICE_TARGETS.pamphlet, path: '/v1/products', key: 'products' },
+        gigs: { target: SERVICE_TARGETS.gigs, path: '/v1/gigs', key: 'gigs' },
+        pamphlets: { target: SERVICE_TARGETS.pamphlet, path: '/v1/pamphlets', key: 'pamphlets' },
+        routes: { target: SERVICE_TARGETS.gigs, path: '/v1/routes', key: 'routes' },
+        villages: { target: SERVICE_TARGETS.config, path: '/v1/config/geo', key: 'villages' },
+        shops: { target: SERVICE_TARGETS.identity, path: '/v1/shops', key: 'shops' },
+        orders: { target: SERVICE_TARGETS.orders, path: '/v1/orders', key: 'orders' },
+        payments: { target: SERVICE_TARGETS.payments, path: '/v1/payments', key: 'payments' },
+    };
+    const mapping = routeMap[entityType];
+    if (!mapping) {
+        return res.status(400).json({
+            error: { code: 'INVALID_ENTITY_TYPE', message: `Unsupported entity type: ${entityType}` },
+        });
+    }
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const limit = Math.min(Math.max(Number(req.query.limit || 50), 1), 200);
+    const offset = Math.max(Number(req.query.cursor || 0), 0);
+    try {
+        const resp = await fetch(`${mapping.target}${mapping.path}`, {
+            headers: {
+                'x-user-uid': req.user.uid,
+                'x-user-role': req.user.role,
+                'x-user-status': req.user.status || 'approved',
+                'x-correlation-id': req.clientContext?.correlationId || '',
+            },
+        });
+        const data = await resp.json().catch(() => ({}));
+        const rawItems = Array.isArray(data[mapping.key])
+            ? data[mapping.key]
+            : Array.isArray(data.items)
+                ? data.items
+                : [];
+        const filtered = q
+            ? rawItems.filter((item) => JSON.stringify(item).toLowerCase().includes(q))
+            : rawItems;
+        const page = filtered.slice(offset, offset + limit);
+        const nextCursor = offset + limit < filtered.length ? String(offset + limit) : null;
+        return res.status(200).json({
+            success: true,
+            type: entityType,
+            items: page,
+            total: filtered.length,
+            nextCursor,
+        });
+    }
+    catch (err) {
+        return res.status(502).json({
+            error: { code: 'BAD_GATEWAY', message: err?.message || 'Downstream entity search failed.' },
+        });
+    }
+});
 // Governance Service (:4011)
 app.use('/api/v1/governance', protectedMiddlewares, proxyFor(SERVICE_TARGETS.governance, '/api/v1/governance'));
 app.use('/v1/governance', protectedMiddlewares, proxyFor(SERVICE_TARGETS.governance, '/v1/governance'));
 app.use('/v1/ops', protectedMiddlewares, proxyFor(SERVICE_TARGETS.governance, '/v1'));
 // Social Connect Service (:4012)
+app.use('/api/v1/support/notifications', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/api/v1/support/notifications'));
+app.use('/v1/support/notifications', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/v1'));
 app.use('/api/v1/social', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/api/v1/social'));
 app.use('/v1/social', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/v1'));
 app.use('/api/v1/interaction', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/api/v1/interaction'));

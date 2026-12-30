@@ -97,12 +97,23 @@ export function DriverVillageOrders({
     const draft = collectionDraftByMerchant[merchantId];
     const collectionStatus: CollectionStatus =
       amountDue === 0 ? "not_applicable" : draft?.status || "collected_full";
-    const collectedAmount =
-      amountDue === 0 || collectionStatus === "deferred"
-        ? 0
-        : collectionStatus === "collected_full"
-          ? amountDue
-          : Math.max(0, Number(draft?.amount ?? 0));
+    let collectedAmount = 0;
+    if (amountDue === 0 || collectionStatus === "deferred") {
+      collectedAmount = 0;
+    } else if (collectionStatus === "collected_full") {
+      collectedAmount = amountDue;
+    } else {
+      const rawAmount = String(draft?.amount ?? "").trim();
+      const parsedAmount = rawAmount === "" ? NaN : Number(rawAmount);
+      if (!Number.isFinite(parsedAmount) || parsedAmount < 0 || parsedAmount > amountDue) {
+        push(
+          `Collected amount must be a valid number between ₹0 and ${formatMoney(amountDue)}.`,
+          "error",
+        );
+        return;
+      }
+      collectedAmount = parsedAmount;
+    }
     const collectionNote =
       collectionStatus === "partial" || collectionStatus === "deferred"
         ? (draft?.note || "").trim() || null
@@ -252,7 +263,7 @@ export function DriverVillageOrders({
                             },
                           }))
                         }
-                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold border ${
+                        className={`min-h-[44px] rounded-md px-3 py-2 text-xs font-semibold border ${
                           draft.status === st
                             ? "bg-[#1E6F4E] text-white border-[#1E6F4E]"
                             : "bg-white text-[#1D2B24] border-[#C9D8D0]"
@@ -266,9 +277,10 @@ export function DriverVillageOrders({
                 {draft.status === "partial" && (
                   <input
                     type="number"
-                    min="0"
-                    step="1"
-                    placeholder="Collected amount (₹)"
+                    min={0}
+                    max={amountDue}
+                    step="0.01"
+                    placeholder={`Collected amount (₹0 – ₹${amountDue})`}
                     value={draft.amount}
                     onChange={(e) =>
                       setCollectionDraftByMerchant((prev) => ({
@@ -276,7 +288,7 @@ export function DriverVillageOrders({
                         [group.merchantId]: { ...draft, amount: e.target.value },
                       }))
                     }
-                    className="w-full sm:w-48 rounded-md border border-[#C9D8D0] bg-white px-2.5 py-1.5 text-xs"
+                    className="min-h-[44px] w-full sm:w-56 rounded-md border border-[#C9D8D0] bg-white px-3 py-2 text-xs"
                   />
                 )}
                 {(draft.status === "partial" || draft.status === "deferred") && (
@@ -290,25 +302,26 @@ export function DriverVillageOrders({
                         [group.merchantId]: { ...draft, note: e.target.value },
                       }))
                     }
-                    className="w-full rounded-md border border-[#C9D8D0] bg-white px-2.5 py-1.5 text-xs"
+                    className="min-h-[44px] w-full rounded-md border border-[#C9D8D0] bg-white px-3 py-2 text-xs"
                   />
                 )}
               </div>
             )}
 
-            {/* Failed / Undelivered Reason Picker (clickable buttons OR dropdown + Other) */}
+            {/* Failed / Undelivered Reason Picker */}
             {canSubmit && showFailPanel && selected.length > 0 && (
               <div className="rounded-lg border border-[#F4C7C3] bg-[#FDF2F2] p-3 space-y-2.5 text-xs">
                 <div className="font-semibold text-[#B3261E]">
                   Mark {selected.length} selected order(s) as Failed / Undelivered — Select reason:
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+                <div role="group" aria-label="Undelivered reason" className="flex flex-wrap gap-2">
                   {UNDELIVERED_REASONS.map((r) => (
                     <button
                       key={r.code}
                       type="button"
+                      aria-pressed={failReasonCode === r.code}
                       onClick={() => setFailReasonCode(r.code)}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold border ${
+                      className={`min-h-[44px] rounded-md px-3 py-2 text-xs font-semibold border ${
                         failReasonCode === r.code
                           ? "bg-[#B3261E] text-white border-[#B3261E]"
                           : "bg-white text-[#1D2B24] border-[#E0B8B4]"
@@ -318,25 +331,13 @@ export function DriverVillageOrders({
                     </button>
                   ))}
                 </div>
-                <select
-                  aria-label="Undelivered reason"
-                  value={failReasonCode}
-                  onChange={(e) => setFailReasonCode(e.target.value as UndeliveredReasonCode)}
-                  className="w-full sm:w-64 rounded-md border border-[#E0B8B4] bg-white px-2.5 py-1.5 text-xs text-[#1D2B24]"
-                >
-                  {UNDELIVERED_REASONS.map((r) => (
-                    <option key={r.code} value={r.code}>
-                      {r.label}
-                    </option>
-                  ))}
-                </select>
                 {failReasonCode === "other" && (
                   <input
                     type="text"
                     placeholder="Enter custom reason..."
                     value={failReasonText}
                     onChange={(e) => setFailReasonText(e.target.value)}
-                    className="w-full rounded-md border border-[#E0B8B4] bg-white px-2.5 py-1.5 text-xs text-[#1D2B24]"
+                    className="min-h-[44px] w-full rounded-md border border-[#E0B8B4] bg-white px-3 py-2 text-xs text-[#1D2B24]"
                   />
                 )}
                 <div className="flex items-center gap-2">

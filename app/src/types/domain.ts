@@ -86,6 +86,67 @@ export interface UserProfile {
   };
 }
 
+/** Merchant Shop Profile (1:N per ownerUid) — `Shops/{shopId}`. */
+export interface ShopProfile {
+  id: string;
+  shopId: string;
+  ownerUid: string;
+  supplierId?: string;
+  shopName: string;
+  address?: string;
+  landmark?: string;
+  villageId: string;
+  pincode?: string;
+  gstin?: string;
+  openingHours?: string;
+  isPrimary: boolean;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+  deactivatedAt?: string;
+}
+
+/** Driver Vehicle Profile (1:N per ownerUid) — `Vehicles/{vehicleId}`. */
+export interface VehicleProfile {
+  id: string;
+  vehicleId: string;
+  ownerUid: string;
+  supplierId?: string;
+  vehicleNumber: string;
+  vehicleType: string;
+  capacityKg?: number;
+  capacityVolumeL?: number;
+  refrigerated?: boolean;
+  rcNumber?: string;
+  insuranceValidTill?: string;
+  isPrimary: boolean;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+  deactivatedAt?: string;
+}
+
+/** Supplier Company Profile — `SupplierProfiles/{supplierId}`. */
+export interface SupplierCompanyProfile {
+  id: string;
+  supplierId: string;
+  ownerUid: string;
+  companyName: string;
+  legalName?: string;
+  gstNumber?: string;
+  fssaiNumber?: string;
+  depotAddress?: string;
+  villageId?: string;
+  regionServed?: string;
+  productCategories?: string[];
+  contactEmail?: string;
+  vehicleCount?: number;
+  kycStatus?: "pending" | "verified" | "rejected";
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface Country {
   id: string;
   name: string;

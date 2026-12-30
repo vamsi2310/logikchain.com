@@ -561,6 +561,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/notifications", get(handle_list_notifications))
         .route("/v1/notifications/:id/viewed", post(handle_mark_viewed))
         .route("/v1/notifications/:id/clicked", post(handle_mark_clicked))
+        .route("/v1/notifications/:id/read", patch(handle_mark_clicked))
         .route("/v1/notifications/read-all", post(handle_read_all))
         .route("/v1/notifications/preferences", get(handle_get_preferences).put(handle_update_preferences))
         .route("/v1/support/notifications/channels", get(handle_list_channels))

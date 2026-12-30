@@ -49,6 +49,21 @@ All endpoints route through the API Gateway (`/v1/**`) with Web App Check enforc
 - Requests carrying `X-Supplier-Context: <supplierId>` from an approved `support` caller are permitted unconditionally for operational unblocking and **must** attach `onBehalfOfId: <supplierId>` + `reason` to resulting `AuditLogEntries`.
 - Gateway blocks `support` mutations (`403 FINANCIAL_MUTATION_PROXY_BLOCKED`) on `/payouts`, `/payout-requests`, `/beneficiaries`, and `/banking` except explicit review/verify routes (`:verify-manual`, `POST /v1/beneficiaries/:id/verify`, `POST /v1/payouts/:id/review`).
 
+## Secondary Business Profile Endpoints (Two-Profile Model — `1:N` Shops & Vehicles, Company Profile)
+
+| Method | Path | Caller | Purpose & Key Rules |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/v1/shops` | Authenticated | List shops (filter by `ownerUid`, `villageId`, `supplierId`, `activeOnly`); Merchants see own shops when `mine=true` |
+| `POST` | `/v1/shops` | **Merchant** (own) or **Support** | Create shop profile (`shopName`, `villageId`, optional `address`, `landmark`, `pincode`, `gstin`, `openingHours`, `isPrimary`) |
+| `PATCH` | `/v1/shops/:shopId` | Owning **Merchant** or **Support** | Update shop fields; sets single `isPrimary` shop per owner when `isPrimary: true` |
+| `POST` | `/v1/shops/:shopId/deactivate` | Owning **Merchant** or **Support** | Soft-deactivate shop (`isActive: false`, mandatory `reason`) |
+| `GET` | `/v1/vehicles` | Authenticated | List vehicles (filter by `ownerUid`, `supplierId`, `activeOnly`); Drivers see own vehicles when `mine=true` |
+| `POST` | `/v1/vehicles` | **Driver (`vehicle`)** (own) or **Support** | Create vehicle profile (`vehicleNumber`, `vehicleType`, optional `capacityKg`, `capacityVolumeL`, `refrigerated`, `rcNumber`, `insuranceValidTill`, `isPrimary`) |
+| `PATCH` | `/v1/vehicles/:vehicleId` | Owning **Driver** or **Support** | Update vehicle fields; sets single `isPrimary` vehicle per owner when `isPrimary: true` |
+| `POST` | `/v1/vehicles/:vehicleId/deactivate` | Owning **Driver** or **Support** | Soft-deactivate vehicle (`isActive: false`, mandatory `reason`) |
+| `GET` | `/v1/suppliers/:supplierId/company-profile` | Authenticated | Read non-PII `SupplierProfiles/{supplierId}` (company name, GST/FSSAI, depot, categories) |
+| `PUT` | `/v1/suppliers/:supplierId/company-profile` | Owning **Supplier** or **Support** | Upsert company profile (`companyName`, `legalName`, `gstNumber`, `fssaiNumber`, `depotAddress`, `villageId`, `regionServed`, `productCategories`, `contactEmail`, `vehicleCount`); cannot edit `kycStatus` as non-Support |
+
 ## Decoupled / Removed Routes
 - **Removed** (`001` Q3 = B): `GET/POST/PATCH /v1/users/role-requests`, `*/delegated-access`.
-- **Relocated**: `/v1/shops` & `/v1/merchant/calendar` → `006-routes-schedules`; `PATCH /v1/notifications/:id/read` → `004-notifications`; `POST /v1/devices/token` → `004-notifications` (`/v1/notifications/fcm-token`).
+- **Relocated**: `/v1/merchant/calendar` → `006-routes-schedules`; `PATCH /v1/notifications/:id/read` → `004-notifications`; `POST /v1/devices/token` → `004-notifications` (`/v1/notifications/fcm-token`).

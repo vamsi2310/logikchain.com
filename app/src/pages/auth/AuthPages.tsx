@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
+import { Link, Navigate, useNavigate } from "react-router-dom";
 import { RecaptchaVerifier } from "firebase/auth";
 import { doc, updateDoc } from "firebase/firestore";
 import {
@@ -8,10 +8,8 @@ import {
   UserCircle,
   Bell,
   ArrowRight,
-  ChatCircleText,
   DownloadSimple,
   CheckCircle,
-  PaperPlaneRight,
   MapPin,
   Camera,
   Trash,
@@ -20,6 +18,7 @@ import { PublicLayout, WorkspaceLayout } from "@/ui/Layout";
 import { Badge, Button, Card, ErrorBanner, Input, Select } from "@/ui/primitives";
 import { useSession, roleHome } from "@/state/session";
 import { useToast } from "@/state/toast";
+import { useOnline } from "@/state/offline";
 import { useI18n, LOCALES, type Locale } from "@/state/locale";
 import { rustApi } from "@/api/microservices";
 import { formatAppError, type FormattedError } from "@/api/errors";
@@ -36,6 +35,27 @@ const COUNTRY_CODES = [
   { code: "+65", label: "SG +65" },
   { code: "+61", label: "AU +61" },
 ] as const;
+
+function normalizeE164Phone(countryCode: string, rawPhone: string): string | null {
+  const rawDigits = rawPhone.replace(/[\s\-()]/g, "");
+  const ccDigits = countryCode.replace("+", "");
+  const digits = rawDigits.startsWith(countryCode)
+    ? rawDigits.slice(countryCode.length)
+    : rawDigits.startsWith(ccDigits) && rawDigits.length > 10
+      ? rawDigits.slice(ccDigits.length)
+      : rawDigits.replace(/^0+/, "");
+
+  if (countryCode === "+91") {
+    if (!/^[0-9]{10}$/.test(digits)) return null;
+  } else if (!/^[0-9]{7,15}$/.test(digits)) {
+    return null;
+  }
+  return `${countryCode}${digits}`;
+}
+
+function isNetworkUnavailableError(err: unknown): boolean {
+  return err instanceof TypeError || (err instanceof DOMException && err.name === "AbortError");
+}
 
 export function LoginPage() {
   const [countryCode, setCountryCode] = useState<string>("+91");
@@ -56,11 +76,6 @@ export function LoginPage() {
   const nav = useNavigate();
   const { push } = useToast();
   const { user, profile, sendOtp, confirmOtp, refreshProfile } = useSession();
-  const { locale, setLocale } = useI18n();
-
-  if (user && profile?.role) {
-    return <Navigate to={roleHome(profile.role)} replace />;
-  }
 
   useEffect(() => {
     if (cooldownSec <= 0) return;
@@ -75,32 +90,36 @@ export function LoginPage() {
     };
   }, []);
 
+  if (user && profile?.role) {
+    return <Navigate to={roleHome(profile.role)} replace />;
+  }
+
   async function handleSendOtp(e: FormEvent) {
     e.preventDefault();
     setFieldError("");
     setApiBanner(null);
-    const rawDigits = phone.replace(/[\s\-()]/g, "");
-    const ccDigits = countryCode.replace("+", "");
-    const digits = rawDigits.startsWith(countryCode)
-      ? rawDigits.slice(countryCode.length)
-      : rawDigits.startsWith(ccDigits) && rawDigits.length > 10
-        ? rawDigits.slice(ccDigits.length)
-        : rawDigits.replace(/^0+/, "");
-
-    if (countryCode === "+91") {
-      if (!/^[0-9]{10}$/.test(digits)) {
-        setFieldError("Enter a valid 10-digit mobile number.");
-        return;
-      }
-    } else if (!/^[0-9]{7,15}$/.test(digits)) {
-      setFieldError("Enter a valid mobile number.");
+    const fullPhone = normalizeE164Phone(countryCode, phone);
+    if (!fullPhone) {
+      setFieldError(
+        countryCode === "+91"
+          ? "Enter a valid 10-digit mobile number."
+          : "Enter a valid mobile number.",
+      );
       return;
     }
 
-    const fullPhone = `${countryCode}${digits}`;
     setLoading(true);
     try {
-      const check = await rustApi.otpCheck({ phone: fullPhone }).catch(() => ({ allowed: true, cooldownRemainingSec: 0, locked: false }));
+      let check: { allowed: boolean; cooldownRemainingSec?: number; locked?: boolean; reason?: string };
+      try {
+        check = await rustApi.otpCheck({ phone: fullPhone });
+      } catch (checkErr) {
+        if (!isNetworkUnavailableError(checkErr)) {
+          setApiBanner(formatAppError(checkErr, "OTP security check"));
+          return;
+        }
+        check = { allowed: true, cooldownRemainingSec: 0, locked: false };
+      }
       if (check.locked) {
         setOtpLocked(true);
         setFieldError("This account is locked after 3 failed OTP attempts. Please contact Support to unlock.");
@@ -109,6 +128,10 @@ export function LoginPage() {
       if (check.cooldownRemainingSec && check.cooldownRemainingSec > 0) {
         setCooldownSec(check.cooldownRemainingSec);
         setFieldError(`Please wait ${check.cooldownRemainingSec}s before requesting another OTP.`);
+        return;
+      }
+      if (check.allowed === false) {
+        setFieldError(check.reason || "OTP requests are currently blocked for this number.");
         return;
       }
       recaptchaRef.current?.clear();
@@ -137,6 +160,7 @@ export function LoginPage() {
       setFieldError("Enter the 6-digit numeric verification code.");
       return;
     }
+    const normalizedPhone = normalizeE164Phone(countryCode, phone) ?? `${countryCode}${phone.replace(/[\s\-()]/g, "")}`;
     setLoading(true);
     try {
       await confirmOtp(code);
@@ -164,7 +188,7 @@ export function LoginPage() {
       }
       nav(nextRoute);
     } catch (err) {
-      const attempt = await rustApi.otpFailedAttempt({ phone: `${countryCode}${phone.trim()}` }).catch(() => ({
+      const attempt = await rustApi.otpFailedAttempt({ phone: normalizedPhone }).catch(() => ({
         failedAttempts: failedAttempts + 1,
         locked: failedAttempts + 1 >= 3,
       }));
@@ -175,7 +199,7 @@ export function LoginPage() {
       } else {
         const formatted = formatAppError(err, "OTP verification");
         setApiBanner(formatted);
-        setFieldError(`${formatted.message} (${3 - attempt.failedAttempts} attempt(s) left)`);
+        setFieldError(`${formatted.message} (${Math.max(0, 3 - attempt.failedAttempts)} attempt(s) left)`);
       }
     } finally {
       setLoading(false);
@@ -205,21 +229,7 @@ export function LoginPage() {
     <PublicLayout title="Sign in">
       <section className="mx-auto max-w-md px-4 sm:px-6 py-10 sm:py-14">
         <Card className="space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h1 className="text-xl font-bold tracking-tight text-[#10182C]">Sign in</h1>
-            <select
-              aria-label="Language"
-              value={locale}
-              onChange={(e) => setLocale(e.target.value as Locale)}
-              className="min-h-[38px] rounded-[8px] border border-[#C3CFD9] bg-white px-2.5 text-xs font-semibold text-[#10182C]"
-            >
-              {LOCALES.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.endonym}
-                </option>
-              ))}
-            </select>
-          </div>
+          <h1 className="text-xl font-bold tracking-tight text-[#10182C]">Sign in</h1>
 
           {apiBanner && (
             <ErrorBanner
@@ -358,9 +368,10 @@ function splitFullName(fullName?: string): { first: string; last: string } {
 }
 
 export function ProfilePage() {
-  const { user, profile, role, updateLocalProfile } = useSession();
+  const { user, profile, role, updateLocalProfile, logout } = useSession();
   const { locale, setLocale } = useI18n();
   const { push } = useToast();
+  const nav = useNavigate();
 
   const initialSplit = splitFullName(profile?.name);
   const [firstName, setFirstName] = useState(profile?.firstName || initialSplit.first);
@@ -387,7 +398,6 @@ export function ProfilePage() {
   // Policy Consent v2.1 (UC-17)
   const [consentVersion, setConsentVersion] = useState<string | null>(null);
   const [villages, setVillages] = useState<Array<{ id: string; name: string; pincode: string }>>([]);
-  const [suppliers, setSuppliers] = useState<Array<{ id: string; name: string }>>([]);
 
   useEffect(() => {
     const split = splitFullName(profile?.name);
@@ -426,34 +436,6 @@ export function ProfilePage() {
       })
       .catch(() => {});
 
-    void queryDocuments<Record<string, unknown>>(Col.UserProfiles, [where("role", "==", "supplier")], 100)
-      .then((res) => {
-        if (res.rows.length > 0) {
-          setSuppliers(
-            res.rows
-              .map((s) => ({
-                id: String(s.supplierId || s.supplier_id || s.id || ""),
-                name: String(s.businessName || s.business_name || s.display_name || s.name || s.id || "Supplier"),
-              }))
-              .filter((s) => s.id),
-          );
-          return;
-        }
-        return rustApi.listSuppliers().then((r) => {
-          if (Array.isArray(r.suppliers)) {
-            setSuppliers(
-              r.suppliers
-                .map((s) => ({
-                  id: String(s.supplier_id || s.id || ""),
-                  name: String(s.business_name || s.name || s.supplier_id || s.id || "Supplier"),
-                }))
-                .filter((s) => s.id),
-            );
-          }
-        });
-      })
-      .catch(() => {});
-
     if (profile?.id) {
       void rustApi.getConsentStatus(profile.id).then((c) => {
         setConsentVersion(c.latestConsent ? String(c.latestConsent.terms_version) : null);
@@ -464,7 +446,7 @@ export function ProfilePage() {
   const navItems = [
     { to: roleHome(role ?? "buyer"), label: "Back to workspace", icon: <ArrowRight size={18} /> },
     { to: "/profile", label: "Profile & Onboarding", icon: <UserCircle size={18} />, end: true },
-    { to: "/alerts", label: "Alerts & Chat", icon: <Bell size={18} /> },
+    { to: "/alerts", label: "Alerts", icon: <Bell size={18} /> },
   ];
 
   async function handlePhotoSelect(e: ChangeEvent<HTMLInputElement>) {
@@ -563,7 +545,7 @@ export function ProfilePage() {
       });
       setNewVillageName("");
       setNewVillagePin("");
-      push("Village addition request submitted for Support review (/x/config).", "success");
+      push("Village addition request submitted for Support review.", "success");
     } catch (err) {
       push(formatAppError(err, "Village request").message, "error");
     }
@@ -584,7 +566,7 @@ export function ProfilePage() {
       });
       setUpgradeOrg("");
       setUpgradeReason("");
-      push("Partner role upgrade submitted to Operations Desk (/x/ops).", "success");
+      push("Partner role upgrade submitted to Operations Desk.", "success");
     } catch (err) {
       push(formatAppError(err, "Role upgrade request").message, "error");
     }
@@ -729,34 +711,38 @@ export function ProfilePage() {
               </Select>
             </div>
 
-            {(role === "merchant" || role === "supplier") && (
-              <Input
-                label="Shop / Depot address"
-                value={shopDetails}
-                onChange={(e) => setShopDetails(e.target.value)}
-                placeholder="Main Bazaar Road, Maddipadu"
-              />
-            )}
-
-            {role === "vehicle" && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Input
-                  label="Vehicle registration number"
-                  value={vehicleNumber}
-                  onChange={(e) => setVehicleNumber(e.target.value)}
-                  placeholder="AP 27 Z 4821"
-                />
-                <Input
-                  label="Associated supplier"
-                  value={
-                    profile?.supplierId
-                      ? suppliers.find((s) => s.id === profile.supplierId)?.name ?? "Assigned supplier"
-                      : "Not assigned"
+            {(role === "merchant" || role === "vehicle" || role === "supplier") && (
+              <div className="rounded-xl border border-[#E2E6E1] bg-[#F7F8F6] px-3.5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <div className="font-bold text-[#141A16]">
+                    {role === "merchant"
+                      ? "Shop Profile (multiple shops supported)"
+                      : role === "vehicle"
+                        ? "Vehicle Profile (multiple vehicles supported)"
+                        : "Company Profile"}
+                  </div>
+                  <div className="text-[#526058]">
+                    Managed separately from your Personal Profile.
+                  </div>
+                </div>
+                <Link
+                  to={
+                    role === "merchant"
+                      ? "/shop-profile"
+                      : role === "vehicle"
+                        ? "/vehicle-profile"
+                        : "/company-profile"
                   }
-                  disabled
-                  readOnly
-                  className="bg-[#EDF2F7] text-[#64748B] border-[#DCE4EC] cursor-not-allowed"
-                />
+                  className="inline-flex min-h-[44px] items-center rounded-[10px] border border-[#CBD2C9] bg-white px-3 font-bold text-[#0A7B71] hover:border-[#0A7B71] whitespace-nowrap"
+                >
+                  Open{" "}
+                  {role === "merchant"
+                    ? "Shop Profile"
+                    : role === "vehicle"
+                      ? "Vehicle Profile"
+                      : "Company Profile"}
+                  &nbsp;&rarr;
+                </Link>
               </div>
             )}
 
@@ -774,9 +760,10 @@ export function ProfilePage() {
                     if (!window.confirm("Deactivate your Buyer account? Active orders or open disputes will block deletion. Financial/audit history is retained.")) return;
                     void rustApi
                       .deleteBuyerAccount({ reason: "Self-service Buyer deactivation" })
-                      .then(() => {
+                      .then(async () => {
+                        await logout();
                         push("Your Buyer account has been deactivated.", "success");
-                        window.location.assign("/");
+                        nav("/", { replace: true });
                       })
                       .catch((err) => push(formatAppError(err, "Account deactivation").message, "error"));
                   }}
@@ -882,170 +869,154 @@ export function ProfilePage() {
 
 export function NotificationsPage() {
   const { role, profile } = useSession();
+  const { online } = useOnline();
   const { push } = useToast();
+  const nav = useNavigate();
   const [notifications, setNotifications] = useState<Array<Record<string, unknown>>>([]);
-  const [conversations, setConversations] = useState<Array<Record<string, unknown>>>([]);
-  const [messages, setMessages] = useState<Array<Record<string, unknown>>>([]);
-  const [activeConv, setActiveConv] = useState<string>("conv_01");
-  const [replyText, setReplyText] = useState("");
-  const [sending, setSending] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   const loadAll = useCallback(async () => {
+    setLoading(true);
     try {
-      const fsNotifsPromise = profile?.id
-        ? queryDocuments<Record<string, unknown>>(Col.Notifications, [where("userId", "==", profile.id)], 50)
-            .then((r) => r.rows)
-            .catch(() => [] as Record<string, unknown>[])
-        : Promise.resolve([] as Record<string, unknown>[]);
-
-      const [fsNotifs, cRes] = await Promise.all([
-        fsNotifsPromise,
-        rustApi.listConversations().catch(() => ({ conversations: [], messages: [] })),
-      ]);
-      if (fsNotifs.length > 0) {
-        setNotifications(fsNotifs);
-      } else {
-        const nRes = await rustApi.listNotifications().catch(() => ({ notifications: [] }));
-        setNotifications(nRes.notifications || []);
+      const apiRes = await rustApi.listMyNotifications().catch(() => null);
+      if (apiRes && Array.isArray(apiRes.notifications) && apiRes.notifications.length > 0) {
+        setNotifications(apiRes.notifications);
+        return;
       }
-      setConversations(cRes.conversations || []);
-      setMessages(cRes.messages || []);
-      if (cRes.conversations?.[0]?.id && !activeConv) {
-        setActiveConv(String(cRes.conversations[0].id));
+      if (profile?.id) {
+        const fsRes = await queryDocuments<Record<string, unknown>>(
+          Col.Notifications,
+          [where("userId", "==", profile.id)],
+          50,
+        ).catch(() => ({ rows: [] as Record<string, unknown>[] }));
+        if (fsRes.rows.length > 0) {
+          setNotifications(fsRes.rows);
+          return;
+        }
       }
-    } catch {
-      setNotifications([
-        { id: "n1", title: "Gig AP27Z4821_20261207_0630 departed Ongole Hub", body: "ETA Maddipadu PUDO: 04:30 PM", category: "gig_arrival", is_read: 0 },
-        { id: "n2", title: "Order ORD-2026-8841 ready for pickup", body: "Pickup code 482915", category: "order_status", is_read: 0 },
-      ]);
+      setNotifications(apiRes?.notifications || []);
+    } catch (err) {
+      setNotifications([]);
+      push(formatAppError(err, "Load alerts").message, "error");
+    } finally {
+      setLoading(false);
     }
-  }, [activeConv, profile?.id]);
+  }, [profile?.id, push]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
   async function markAllRead() {
+    if (!online) {
+      push("Internet connection required to update notifications.", "error");
+      return;
+    }
     try {
       await rustApi.markAllNotificationsRead();
-      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: 1, read: true })));
+      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: 1, read: true, status: "viewed" })));
       window.dispatchEvent(new Event("lc:notifications-updated"));
       push("All notifications marked as read.", "success");
-    } catch {
-      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: 1, read: true })));
-      window.dispatchEvent(new Event("lc:notifications-updated"));
+    } catch (err) {
+      push(formatAppError(err, "Mark notifications read").message, "error");
     }
   }
 
-  async function sendReply(e: FormEvent) {
-    e.preventDefault();
-    if (!replyText.trim()) return;
-    setSending(true);
-    try {
-      await rustApi.sendMessage(activeConv, { body: replyText.trim(), senderId: profile?.id });
-      setReplyText("");
-      await loadAll();
-      push("Message sent via Social Connect Service (:4012).", "success");
-    } catch (err) {
-      push(formatAppError(err, "Send message").message, "error");
-    } finally {
-      setSending(false);
+  function handleNotificationClick(n: Record<string, unknown>) {
+    const id = String(n.id || n.notificationId || "");
+    const rawLink = typeof n.deepLink === "string"
+      ? n.deepLink
+      : typeof n.deep_link === "string"
+        ? n.deep_link
+        : "";
+    if (id) {
+      if (!n.is_read && !n.read) {
+        setNotifications((prev) =>
+          prev.map((item) =>
+            String(item.id || item.notificationId || "") === id
+              ? { ...item, is_read: 1, read: true, status: "clicked" }
+              : item,
+          ),
+        );
+      }
+      if (online) {
+        void rustApi.markNotificationClicked(id).catch(() => {});
+        void rustApi.markNotificationRead(id).catch(() => {});
+        window.dispatchEvent(new Event("lc:notifications-updated"));
+      }
+    }
+    if (rawLink && rawLink.startsWith("/") && !rawLink.startsWith("//")) {
+      nav(rawLink);
     }
   }
 
   const navItems = [
     { to: roleHome(role ?? "buyer"), label: "Workspace", icon: <ArrowRight size={18} /> },
     { to: "/profile", label: "Profile", icon: <UserCircle size={18} /> },
-    { to: "/alerts", label: "Alerts & Chat", icon: <Bell size={18} />, end: true },
+    { to: "/alerts", label: "Alerts", icon: <Bell size={18} />, end: true },
   ];
 
-  const activeMessages = messages.filter((m) => m.conversation_id === activeConv);
+  const unreadCount = notifications.filter((n) => !n.is_read && !n.read && n.status !== "viewed" && n.status !== "clicked").length;
 
   return (
     <WorkspaceLayout
-      title="Notifications & Coordination Chat"
+      title="Notifications"
       roleLabel={role ?? "buyer"}
       navItems={navItems}
       actions={
-        <Button size="sm" variant="secondary" onClick={() => void markAllRead()}>
+        <Button size="sm" variant="secondary" disabled={!online || unreadCount === 0} onClick={() => void markAllRead()}>
           Mark all read
         </Button>
       }
     >
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <Card padding="p-0" className="lg:col-span-6 divide-y divide-[#E2E6E1]">
+      <div className="max-w-3xl space-y-4">
+        {!online && (
+          <ErrorBanner
+            tone="warning"
+            title="Offline — Read Only"
+            message="You can view cached alerts offline, but marking alerts as read requires an active connection."
+          />
+        )}
+
+        <Card padding="p-0" className="divide-y divide-[#E2E6E1]">
           <div className="p-4 flex items-center justify-between">
-            <h2 className="text-sm font-bold text-[#141A16]">Platform Alerts (Social Connect :4012)</h2>
-            <Badge tone="neutral">{notifications.filter((n) => !n.is_read && !n.read).length} unread</Badge>
+            <h2 className="text-sm font-bold text-[#141A16]">Platform Alerts</h2>
+            <Badge tone="neutral">{unreadCount} unread</Badge>
           </div>
-          {notifications.map((n) => {
-            const isRead = Boolean(n.is_read || n.read);
-            return (
-              <div key={String(n.id)} className="p-4 flex items-start justify-between gap-3">
-                <div className="space-y-0.5">
-                  <div className={`text-sm font-semibold ${isRead ? "text-[#526058]" : "text-[#141A16]"}`}>
-                    {String(n.title)}
-                  </div>
-                  {Boolean(n.body) && <div className="text-xs text-[#526058]">{String(n.body)}</div>}
-                </div>
-                <Badge tone={isRead ? "neutral" : "accent"}>{String(n.category || "alert").replace(/_/g, " ")}</Badge>
-              </div>
-            );
-          })}
-        </Card>
-
-        <Card className="lg:col-span-6 space-y-4">
-          <div className="flex items-center gap-2">
-            <ChatCircleText size={18} className="text-[#007CB8]" />
-            <h2 className="text-sm font-bold text-[#141A16]">Corridor Conversations</h2>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {conversations.map((c) => (
-              <button
-                key={String(c.id)}
-                type="button"
-                onClick={() => setActiveConv(String(c.id))}
-                className={`rounded-[8px] border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  activeConv === c.id
-                    ? "border-[#007CB8] bg-[#EBF6FC] text-[#007CB8]"
-                    : "border-[#E2E6E1] bg-white text-[#526058]"
-                }`}
-              >
-                {String(c.title)}
-              </button>
-            ))}
-          </div>
-
-          <div className="rounded-[10px] border border-[#DCE4EC] bg-[#F5F9FC] p-3 space-y-2.5 max-h-64 overflow-y-auto">
-            {activeMessages.length === 0 ? (
-              <p className="text-xs text-[#526058]">No messages in this thread yet.</p>
-            ) : (
-              activeMessages.map((m) => (
-                <div key={String(m.id)} className="rounded-[8px] bg-white border border-[#E2E6E1] p-2.5 space-y-1">
-                  <div className="flex items-center justify-between text-[11px] text-[#526058]">
-                    <span className="font-semibold capitalize">{String(m.sender_role)} ({String(m.sender_id)})</span>
-                    <span>{String(m.created_at || "").slice(11, 16)}</span>
-                  </div>
-                  <p className="text-xs text-[#141A16]">{String(m.body)}</p>
-                </div>
-              ))
-            )}
-          </div>
-
-          <form onSubmit={sendReply} className="flex gap-2">
-            <div className="flex-1">
-              <Input
-                placeholder="Write a coordination message or pickup note..."
-                value={replyText}
-                onChange={(e) => setReplyText(e.target.value)}
-              />
+          {loading ? (
+            <div className="p-6 text-center text-xs text-[#526058]">Loading alerts...</div>
+          ) : notifications.length === 0 ? (
+            <div className="p-6 text-center text-xs text-[#526058]">
+              No alerts yet. Order, dispatch, and account updates will appear here.
             </div>
-            <Button type="submit" loading={sending}>
-              <PaperPlaneRight size={15} />
-              Send
-            </Button>
-          </form>
+          ) : (
+            notifications.map((n, idx) => {
+              const isRead = Boolean(n.is_read || n.read || n.status === "viewed" || n.status === "clicked");
+              const rawLink = typeof n.deepLink === "string"
+                ? n.deepLink
+                : typeof n.deep_link === "string"
+                  ? n.deep_link
+                  : "";
+              const hasSafeLink = Boolean(rawLink && rawLink.startsWith("/") && !rawLink.startsWith("//"));
+              return (
+                <button
+                  key={String(n.id || n.notificationId || `notif-${idx}`)}
+                  type="button"
+                  onClick={() => handleNotificationClick(n)}
+                  className="w-full min-h-[44px] p-4 flex items-start justify-between gap-3 text-left transition-colors hover:bg-[#F5F9FC]"
+                >
+                  <div className="space-y-0.5">
+                    <div className={`text-sm font-semibold ${isRead ? "text-[#526058]" : "text-[#141A16]"}`}>
+                      {String(n.title || "Notification")}
+                    </div>
+                    {Boolean(n.body) && <div className="text-xs text-[#526058]">{String(n.body)}</div>}
+                    {hasSafeLink && <div className="text-[11px] font-semibold text-[#007CB8]">Open details →</div>}
+                  </div>
+                  <Badge tone={isRead ? "neutral" : "accent"}>{String(n.category || "alert").replace(/_/g, " ")}</Badge>
+                </button>
+              );
+            })
+          )}
         </Card>
       </div>
     </WorkspaceLayout>

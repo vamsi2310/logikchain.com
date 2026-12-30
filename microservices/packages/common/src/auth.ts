@@ -44,8 +44,11 @@ export async function appCheckMiddleware(req: Request, res: Response, next: Next
   const context = (req as any).clientContext as ClientContext || extractClientContext(req);
   (req as any).clientContext = context;
 
-  // In production, enforce App Check unless explicitly disabled
-  const enforceAppCheck = process.env.ENFORCE_APP_CHECK === 'true';
+  // Fail closed on App Check in production, test, or when explicitly enabled
+  const enforceAppCheck =
+    process.env.NODE_ENV === 'production' ||
+    process.env.NODE_ENV === 'test' ||
+    process.env.ENFORCE_APP_CHECK === 'true';
 
   if (!appCheckToken) {
     if (enforceAppCheck) {
@@ -90,7 +93,13 @@ export function authMiddleware(requiredRoles?: UserRole[]) {
       return;
     }
 
-    const token = authHeader.substring(7);
+    const token = authHeader.substring(7).trim();
+    if (!token) {
+      res.status(401).json({
+        error: { code: 'UNAUTHENTICATED', message: 'Missing or malformed Authorization header.' }
+      });
+      return;
+    }
 
     try {
       const adminApp = getFirebaseAdmin();

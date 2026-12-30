@@ -1,5 +1,7 @@
 /** Types for Multi-Channel Notifications, Channel Controls & Mass Campaigns (008-notifications). */
 
+export type NotificationLocale = "en" | "hi" | "te" | "kn" | "ta" | "mr";
+
 export type NotificationChannelId = "inApp" | "webPush" | "sms" | "whatsapp";
 
 export type NotificationLifecycleStatus =
@@ -25,7 +27,7 @@ export interface NotificationPreference {
   push: boolean;
   sms: boolean;
   whatsapp: boolean;
-  locale: "en" | "te";
+  locale: NotificationLocale;
   fcmTokens?: string[];
   updatedAt?: string;
 }
@@ -52,7 +54,7 @@ export interface NotificationRecord {
   channel: NotificationChannelId;
   title: string;
   body: string;
-  locale: "en" | "te";
+  locale: NotificationLocale;
   deepLink?: string;
   status: NotificationLifecycleStatus;
   statusReason?: string;

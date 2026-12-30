@@ -15,10 +15,25 @@ export interface PamphletMetrics {
 function skuUnitVolumeL(sku: ApiSku | undefined): number {
   if (!sku) return 0;
   const raw = sku as unknown as Record<string, unknown>;
-  const dims = raw.dimensions as { length?: number; width?: number; height?: number } | undefined;
+  const dims = raw.dimensions as { length?: number; width?: number; height?: number; unit?: string } | undefined;
   if (dims && dims.length && dims.width && dims.height) {
-    // Dimensions are stored in cm by default -> cm³ / 1000 = Liters
-    return (Number(dims.length) * Number(dims.width) * Number(dims.height)) / 1000;
+    const l = Number(dims.length);
+    const w = Number(dims.width);
+    const h = Number(dims.height);
+    if (Number.isFinite(l) && Number.isFinite(w) && Number.isFinite(h) && l > 0 && w > 0 && h > 0) {
+      const unit = String(dims.unit || "cm").trim().toLowerCase();
+      const factorToCm =
+        unit === "m"
+          ? 100
+          : unit === "mm"
+            ? 0.1
+            : unit === "in"
+              ? 2.54
+              : unit === "ft"
+                ? 30.48
+                : 1; // cm default
+      return (l * factorToCm * w * factorToCm * h * factorToCm) / 1000;
+    }
   }
   const vol = Number(raw.unitVolumeL ?? raw.volumeL ?? 0);
   return Number.isFinite(vol) ? vol : 0;
@@ -114,7 +129,7 @@ function SkuChecklist({
                     min={1}
                     value={selectedQty[s.skuId] ?? 1}
                     onChange={(e) => onQtyChange(s.skuId, Math.max(1, Number(e.target.value || 1)))}
-                    className="w-20 rounded-[8px] border border-[#CBD2C9] px-2 py-1 text-xs"
+                    className="min-h-[44px] w-20 rounded-[8px] border border-[#CBD2C9] px-2.5 py-2 text-xs"
                   />
                 </div>
               )}
@@ -154,6 +169,7 @@ export function UnifiedPamphletCard({
   const [editing, setEditing] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [title, setTitle] = useState(String(pamphlet.title || ""));
   const [content, setContent] = useState(String(pamphlet.content || ""));
   const [selectedQty, setSelectedQty] = useState<Record<string, number>>(initialMap);
@@ -166,6 +182,7 @@ export function UnifiedPamphletCard({
     const latestMap: Record<string, number> = {};
     for (const a of allocs) latestMap[a.skuId] = a.qty;
     setSelectedQty(latestMap);
+    setSaveError(null);
     originRectRef.current = cardRef.current?.getBoundingClientRect() ?? null;
     setEditing(true);
   }
@@ -218,6 +235,7 @@ export function UnifiedPamphletCard({
     const skuAllocations = Object.entries(selectedQty).map(([skuId, qty]) => ({ skuId, qty }));
     if (!title.trim() || skuAllocations.length === 0) return;
     setSaving(true);
+    setSaveError(null);
     try {
       await onSaveEdit({
         id: String(pamphlet.id),
@@ -226,6 +244,8 @@ export function UnifiedPamphletCard({
         skuAllocations,
       });
       await closeEditPopup();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Failed to save pamphlet changes. Please try again.");
     } finally {
       setSaving(false);
     }
@@ -306,22 +326,30 @@ export function UnifiedPamphletCard({
         >
           <div
             ref={popupRef}
-            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-[#E2E6E1] bg-white p-5 shadow-2xl space-y-4"
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-[#E2E6E1] bg-white p-3.5 sm:p-5 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-base font-bold text-[#141A16]">Edit Pamphlet</h3>
-                <p className="text-xs text-[#526058] font-mono">{String(pamphlet.id)}</p>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-bold text-[#141A16] truncate">
+                  {title.trim() || String(pamphlet.title || "Untitled Pamphlet")}
+                </h3>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <Button type="button" size="sm" variant="secondary" onClick={() => void closeEditPopup()}>
+              <div className="flex items-center justify-end gap-1.5 shrink-0">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="px-2.5 text-xs"
+                  onClick={() => void closeEditPopup()}
+                >
                   Cancel
                 </Button>
                 <Button
                   type="submit"
                   form={formId}
                   size="sm"
+                  className="px-3 text-xs"
                   loading={saving}
                   disabled={!title.trim() || Object.keys(selectedQty).length === 0}
                 >
@@ -329,6 +357,15 @@ export function UnifiedPamphletCard({
                 </Button>
               </div>
             </div>
+
+            {saveError && (
+              <div
+                role="alert"
+                className="rounded-[10px] border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs font-medium text-[#991B1B]"
+              >
+                {saveError}
+              </div>
+            )}
 
             <form id={formId} onSubmit={handleSubmit} className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

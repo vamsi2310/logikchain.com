@@ -118,9 +118,11 @@ export function DriverShiftSchedulePanel() {
           });
         }
       })
-      .catch(() => {})
+      .catch((err) => {
+        push(formatAppError(err, "Load shift schedule").message, "error");
+      })
       .finally(() => setLoading(false));
-  }, [profile?.id]);
+  }, [profile?.id, push]);
 
   function handleWindowChange(win: ShiftSchedule["shiftWindow"]) {
     const presets: Record<ShiftSchedule["shiftWindow"], { start: string; end: string }> = {
@@ -147,9 +149,20 @@ export function DriverShiftSchedulePanel() {
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
-    if (!profile?.id) return;
+    if (!profile?.id) {
+      push("Sign in again to save your shift schedule.", "error");
+      return;
+    }
     if (shift.activeDays.length === 0) {
       push("Select at least one active shift day.", "error");
+      return;
+    }
+    if (!shift.startTime || !shift.endTime || shift.startTime >= shift.endTime) {
+      push("Shift start time must be earlier than shift end time.", "error");
+      return;
+    }
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      push("An active internet connection is required to save your shift schedule.", "error");
       return;
     }
     setSaving(true);
@@ -287,9 +300,11 @@ export function WorkingDaysSchedulePanel({ roleKind }: { roleKind: "merchant" | 
           });
         }
       })
-      .catch(() => {})
+      .catch((err) => {
+        push(formatAppError(err, "Load working schedule").message, "error");
+      })
       .finally(() => setLoading(false));
-  }, [profile?.id]);
+  }, [profile?.id, push]);
 
   function toggleDay(day: DayId) {
     setSchedule((prev) => {
@@ -301,9 +316,22 @@ export function WorkingDaysSchedulePanel({ roleKind }: { roleKind: "merchant" | 
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
-    if (!profile?.id) return;
+    if (!profile?.id) {
+      push("Sign in again to save your working schedule.", "error");
+      return;
+    }
     if (schedule.operatingDays.length === 0 && !schedule.temporarilyClosed) {
       push("Select at least one working day or mark temporarily closed.", "error");
+      return;
+    }
+    if (!schedule.temporarilyClosed) {
+      if (!schedule.openTime || !schedule.closeTime || schedule.openTime >= schedule.closeTime) {
+        push("Opening time must be earlier than closing time.", "error");
+        return;
+      }
+    }
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      push("An active internet connection is required to save your working schedule.", "error");
       return;
     }
     setSaving(true);

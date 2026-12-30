@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -606,7 +607,7 @@ async fn handle_create_user(
     let _ = state.outbox_worker.flush_batch().await;
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "success": true, "userId": user_id, "user": normalize_partner(&created), "status": "approved" })),
+        Json(json!({ "success": true, "userId": user_id, "user": normalize_partner(&created), "status": initial_status })),
     ))
 }
 
@@ -671,8 +672,17 @@ async fn handle_restore_user(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(target_uid): Path<String>,
+    payload: Option<Json<serde_json::Value>>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     let session = require_support_headers(&headers)?;
+    let reason = payload
+        .as_ref()
+        .and_then(|Json(v)| v.get("reason"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Restored by Support Ops")
+        .to_string();
     let get_path = format!("/v1/bridge/identity/users/{}", target_uid);
     let (get_status, get_data) = bridge_request(&state, reqwest::Method::GET, &get_path, None).await?;
     if !get_status.is_success() {
@@ -704,7 +714,7 @@ async fn handle_restore_user(
         &target_uid,
         get_data.get("user").cloned().unwrap_or_else(|| json!({})),
         data.get("user").cloned().unwrap_or_else(|| json!({ "status": "approved" })),
-        "Restored by Support Ops",
+        &reason,
     );
     let _ = state.outbox_worker.flush_batch().await;
     Ok((StatusCode::OK, Json(data)))
@@ -978,21 +988,36 @@ async fn handle_update_user(
         }
     }
 
-    if caller_role != "support"
-        && payload
-            .as_object()
-            .map(|m| m.contains_key("supplierId") || m.contains_key("supplier_id"))
-            .unwrap_or(false)
-    {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": {
-                    "code": "PERMISSION_DENIED",
-                    "message": "Only support operations can assign or change an associated supplier."
-                }
-            })),
-        ));
+    const PRIVILEGED_KEYS: &[&str] = &[
+        "role",
+        "status",
+        "supplierId",
+        "supplier_id",
+        "activeSubscriptionId",
+        "isAdmin",
+        "otpLocked",
+        "otpFailedAttempts",
+        "otpLastSentAt",
+        "deviceTokens",
+        "permissions",
+        "panNumber",
+        "activeBeneficiaryId",
+        "payoutMethod",
+    ];
+    if caller_role != "support" {
+        if let Some(obj) = payload.as_object() {
+            if let Some(forbidden_key) = PRIVILEGED_KEYS.iter().find(|k| obj.contains_key(**k)) {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": {
+                            "code": "PERMISSION_DENIED",
+                            "message": format!("Only support operations can modify privileged field '{}'.", forbidden_key)
+                        }
+                    })),
+                ));
+            }
+        }
     }
 
     let path = format!("/v1/bridge/identity/users/{}", target_uid);
@@ -1022,13 +1047,29 @@ async fn handle_update_user(
 }
 
 
+fn normalize_phone(raw: &str) -> String {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return String::new();
+    }
+    if digits.len() == 10 {
+        format!("+91{}", digits)
+    } else if digits.len() == 11 && digits.starts_with('0') {
+        format!("+91{}", &digits[1..])
+    } else if digits.len() == 12 && digits.starts_with("91") {
+        format!("+{}", digits)
+    } else {
+        format!("+{}", digits)
+    }
+}
+
 fn mask_phone(phone: &str) -> String {
     let trimmed = phone.trim();
     if trimmed.len() <= 4 {
         return trimmed.to_string();
     }
     let tail = &trimmed[trimmed.len() - 4..];
-    format!("â€¢â€¢â€¢â€¢â€¢â€¢{}", tail)
+    format!("••••••{}", tail)
 }
 
 fn user_matches_supplier(u: &serde_json::Value, supplier_id: &str) -> bool {
@@ -1288,19 +1329,21 @@ async fn handle_list_supplier_partners(
     headers: HeaderMap,
     Path(supplier_id): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let (_caller_uid, caller_role) = require_caller(&headers)?;
-
-    if caller_role != "support" && caller_role != "supplier" {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": {
-                    "code": "PERMISSION_DENIED",
-                    "message": "Only supplier or support accounts can view supplier partners."
-                }
-            })),
-        ));
-    }
+    let session = require_supplier_session(
+        headers.get("x-user-uid").and_then(|h| h.to_str().ok()),
+        headers.get("x-user-role").and_then(|h| h.to_str().ok()),
+        headers.get("x-user-status").and_then(|h| h.to_str().ok()),
+        headers.get("x-supplier-id").and_then(|h| h.to_str().ok()),
+        headers.get("x-correlation-id").and_then(|h| h.to_str().ok()),
+    )
+    .map_err(|e| {
+        let code = StatusCode::from_u16(e.status_code).unwrap_or(StatusCode::FORBIDDEN);
+        (code, Json(json!({ "error": { "code": e.code, "message": e.message } })))
+    })?;
+    ensure_supplier_scope(&session, &supplier_id).map_err(|e| {
+        let code = StatusCode::from_u16(e.status_code).unwrap_or(StatusCode::FORBIDDEN);
+        (code, Json(json!({ "error": { "code": e.code, "message": e.message } })))
+    })?;
 
     let (d_res, m_res) = tokio::join!(
         bridge_request(&state, reqwest::Method::GET, "/v1/bridge/identity/users?role=vehicle", None),
@@ -1355,19 +1398,22 @@ async fn handle_create_supplier_partner(
     Path(supplier_id): Path<String>,
     Json(payload): Json<serde_json::Value>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let (_caller_uid, caller_role) = require_caller(&headers)?;
-
-    if caller_role != "support" && caller_role != "supplier" {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": {
-                    "code": "PERMISSION_DENIED",
-                    "message": "Only supplier or support accounts can add supplier partners."
-                }
-            })),
-        ));
-    }
+    let session = require_supplier_session(
+        headers.get("x-user-uid").and_then(|h| h.to_str().ok()),
+        headers.get("x-user-role").and_then(|h| h.to_str().ok()),
+        headers.get("x-user-status").and_then(|h| h.to_str().ok()),
+        headers.get("x-supplier-id").and_then(|h| h.to_str().ok()),
+        headers.get("x-correlation-id").and_then(|h| h.to_str().ok()),
+    )
+    .map_err(|e| {
+        let code = StatusCode::from_u16(e.status_code).unwrap_or(StatusCode::FORBIDDEN);
+        (code, Json(json!({ "error": { "code": e.code, "message": e.message } })))
+    })?;
+    ensure_supplier_scope(&session, &supplier_id).map_err(|e| {
+        let code = StatusCode::from_u16(e.status_code).unwrap_or(StatusCode::FORBIDDEN);
+        (code, Json(json!({ "error": { "code": e.code, "message": e.message } })))
+    })?;
+    let caller_role = session.role.as_str();
 
     let role = payload.get("role").and_then(|v| v.as_str()).unwrap_or("");
     if role != "vehicle" && role != "merchant" {
@@ -1714,20 +1760,77 @@ async fn handle_inbound_sync(
     Ok(Json(json!({ "acknowledged": true, "id": payload.id, "collection": payload.collection })))
 }
 
+fn unwrap_bridge_doc(val: serde_json::Value) -> serde_json::Value {
+    val.get("item")
+        .or_else(|| val.get("doc"))
+        .cloned()
+        .unwrap_or(val)
+}
+
+async fn clear_other_primary_docs(state: &AppState, collection: &str, owner_uid: &str, keep_id: &str) {
+    let query_path = format!("/v1/bridge/firestore/{}?ownerUid={}&limit=100", collection, owner_uid);
+    if let Ok((status, data)) = bridge_request(state, reqwest::Method::GET, &query_path, None).await {
+        if !status.is_success() {
+            return;
+        }
+        if let Some(items) = data.get("items").and_then(|v| v.as_array()) {
+            for item in items {
+                let item_id = item
+                    .get("id")
+                    .or_else(|| item.get("shopId"))
+                    .or_else(|| item.get("vehicleId"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let is_primary = item.get("isPrimary").and_then(|v| v.as_bool()).unwrap_or(false);
+                if !item_id.is_empty() && item_id != keep_id && is_primary {
+                    let patch_path = format!("/v1/bridge/firestore/{}/{}", collection, item_id);
+                    let _ = bridge_request(
+                        state,
+                        reqwest::Method::PATCH,
+                        &patch_path,
+                        Some(json!({ "isPrimary": false, "updatedAt": Utc::now().to_rfc3339() })),
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+}
+
 async fn handle_list_shops(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let _ = require_caller(&headers)?;
-    let (status, data) = bridge_request(&state, reqwest::Method::GET, "/v1/bridge/identity/users?role=merchant", None).await?;
+    let (caller_uid, _caller_role) = require_caller(&headers)?;
+    let mut query_parts: Vec<String> = vec!["limit=200".to_string()];
+    if params.get("mine").map(|s| s == "true").unwrap_or(false) {
+        query_parts.push(format!("ownerUid={}", caller_uid));
+    } else if let Some(owner) = params.get("ownerUid").filter(|s| !s.is_empty()) {
+        query_parts.push(format!("ownerUid={}", owner));
+    }
+    if let Some(vid) = params.get("villageId").filter(|s| !s.is_empty()) {
+        query_parts.push(format!("villageId={}", vid));
+    }
+    let path = format!("/v1/bridge/firestore/Shops?{}", query_parts.join("&"));
+    let (status, data) = bridge_request(&state, reqwest::Method::GET, &path, None).await?;
     if !status.is_success() {
         return Err((status, Json(data)));
     }
-    let shops = data
-        .get("users")
+    let active_only = params.get("activeOnly").map(|s| s == "true").unwrap_or(false);
+    let shops: Vec<serde_json::Value> = data
+        .get("items")
         .and_then(|v| v.as_array())
         .cloned()
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|item| {
+            if !active_only {
+                return true;
+            }
+            item.get("isActive").and_then(|v| v.as_bool()).unwrap_or(true)
+        })
+        .collect();
     Ok((StatusCode::OK, Json(json!({ "success": true, "shops": shops }))))
 }
 
@@ -1736,40 +1839,60 @@ async fn handle_create_shop(
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let session = require_support_headers(&headers)?;
-    let owner_uid = payload.get("ownerUid").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
-    let supplier_id = payload.get("supplierId").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+    let (caller_uid, caller_role) = require_caller(&headers)?;
+    let is_support = caller_role == "support";
+    if !is_support && caller_role != "merchant" {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "code": "FORBIDDEN", "message": "Only Merchants or Support can create shops." } })),
+        ));
+    }
+    let owner_uid = if is_support {
+        payload.get("ownerUid").and_then(|v| v.as_str()).map(str::trim).unwrap_or("").to_string()
+    } else {
+        caller_uid.clone()
+    };
     let village_id = payload.get("villageId").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
     let shop_name = payload.get("shopName").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
-    if owner_uid.is_empty() || supplier_id.is_empty() || village_id.is_empty() || shop_name.is_empty() {
+    if owner_uid.is_empty() || village_id.is_empty() || shop_name.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "ownerUid, supplierId, villageId, and shopName are required." } })),
+            Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "ownerUid, villageId, and shopName are required." } })),
         ));
     }
     let shop_id = format!("shop_{}", Uuid::new_v4().simple());
+    let is_primary = payload.get("isPrimary").and_then(|v| v.as_bool()).unwrap_or(false);
+    let now = Utc::now().to_rfc3339();
     let shop_doc = json!({
         "id": shop_id,
         "shopId": shop_id,
         "ownerUid": owner_uid,
-        "supplierId": supplier_id,
+        "supplierId": payload.get("supplierId").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()),
         "villageId": village_id,
         "shopName": shop_name,
-        "address": payload.get("address").and_then(|v| v.as_str()),
-        "gstin": payload.get("gstin").and_then(|v| v.as_str()),
-        "createdAt": Utc::now().to_rfc3339(),
+        "address": payload.get("address").and_then(|v| v.as_str()).map(str::trim),
+        "landmark": payload.get("landmark").and_then(|v| v.as_str()).map(str::trim),
+        "pincode": payload.get("pincode").and_then(|v| v.as_str()).map(str::trim),
+        "gstin": payload.get("gstin").and_then(|v| v.as_str()).map(str::trim),
+        "openingHours": payload.get("openingHours").and_then(|v| v.as_str()).map(str::trim),
+        "isPrimary": is_primary,
+        "isActive": true,
+        "createdAt": now,
+        "updatedAt": now,
     });
-    let _ = bridge_request(&state, reqwest::Method::POST, "/v1/bridge/firestore/Shops", Some(shop_doc.clone())).await;
-    record_support_audit_outbox(
-        &state,
-        &session,
-        "CREATE_SHOP",
-        &shop_id,
-        json!({}),
-        shop_doc.clone(),
-        "Support shop creation",
-    );
-    let _ = state.outbox_worker.flush_batch().await;
+    if is_primary {
+        clear_other_primary_docs(&state, "Shops", &owner_uid, &shop_id).await;
+    }
+    let (status, res_body) = bridge_request(&state, reqwest::Method::POST, "/v1/bridge/firestore/Shops", Some(shop_doc.clone())).await?;
+    if !status.is_success() {
+        return Err((status, Json(res_body)));
+    }
+    if is_support {
+        if let Ok(session) = require_support_headers(&headers) {
+            record_support_audit_outbox(&state, &session, "CREATE_SHOP", &shop_id, json!({}), shop_doc.clone(), "Support shop creation");
+            let _ = state.outbox_worker.flush_batch().await;
+        }
+    }
     Ok((StatusCode::CREATED, Json(json!({ "success": true, "shop": shop_doc }))))
 }
 
@@ -1779,34 +1902,49 @@ async fn handle_update_shop(
     Path(shop_id): Path<String>,
     Json(payload): Json<serde_json::Value>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let session = require_support_headers(&headers)?;
+    let (caller_uid, caller_role) = require_caller(&headers)?;
+    let is_support = caller_role == "support";
+    let path = format!("/v1/bridge/firestore/Shops/{}", shop_id);
+    let (get_status, raw_existing) = bridge_request(&state, reqwest::Method::GET, &path, None).await?;
+    if !get_status.is_success() {
+        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": { "code": "NOT_FOUND", "message": "Shop not found." } }))));
+    }
+    let existing = unwrap_bridge_doc(raw_existing);
+    let owner_uid = existing.get("ownerUid").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if !is_support && owner_uid != caller_uid {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "code": "FORBIDDEN", "message": "You can only update your own shops." } })),
+        ));
+    }
     let reason = payload.get("reason").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
-    if reason.is_empty() {
+    if is_support && reason.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Audit reason is required." } })),
         ));
     }
     let mut updates = serde_json::Map::new();
-    for key in ["shopName", "address", "gstin", "villageId", "isActive"] {
+    for key in ["shopName", "address", "landmark", "pincode", "gstin", "openingHours", "villageId", "isPrimary", "isActive"] {
         if let Some(val) = payload.get(key) {
             updates.insert(key.to_string(), val.clone());
         }
     }
     updates.insert("updatedAt".to_string(), json!(Utc::now().to_rfc3339()));
-    let path = format!("/v1/bridge/firestore/Shops/{}", shop_id);
-    let _ = bridge_request(&state, reqwest::Method::PATCH, &path, Some(serde_json::Value::Object(updates.clone()))).await;
-    record_support_audit_outbox(
-        &state,
-        &session,
-        "UPDATE_SHOP",
-        &shop_id,
-        json!({}),
-        serde_json::Value::Object(updates.clone()),
-        reason,
-    );
-    let _ = state.outbox_worker.flush_batch().await;
-    Ok((StatusCode::OK, Json(json!({ "success": true, "shopId": shop_id, "updates": updates }))))
+    if updates.get("isPrimary").and_then(|v| v.as_bool()).unwrap_or(false) {
+        clear_other_primary_docs(&state, "Shops", &owner_uid, &shop_id).await;
+    }
+    let (patch_status, res_body) = bridge_request(&state, reqwest::Method::PATCH, &path, Some(serde_json::Value::Object(updates.clone()))).await?;
+    if !patch_status.is_success() {
+        return Err((patch_status, Json(res_body)));
+    }
+    if is_support {
+        if let Ok(session) = require_support_headers(&headers) {
+            record_support_audit_outbox(&state, &session, "UPDATE_SHOP", &shop_id, existing, serde_json::Value::Object(updates.clone()), reason);
+            let _ = state.outbox_worker.flush_batch().await;
+        }
+    }
+    Ok((StatusCode::OK, Json(json!({ "success": true, "shopId": shop_id, "shop": res_body.get("item").or_else(|| res_body.get("doc")).cloned().unwrap_or(serde_json::Value::Object(updates)) }))))
 }
 
 async fn handle_deactivate_shop(
@@ -1815,32 +1953,334 @@ async fn handle_deactivate_shop(
     Path(shop_id): Path<String>,
     Json(payload): Json<serde_json::Value>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let session = require_support_headers(&headers)?;
+    let (caller_uid, caller_role) = require_caller(&headers)?;
+    let is_support = caller_role == "support";
+    let path = format!("/v1/bridge/firestore/Shops/{}", shop_id);
+    let (get_status, raw_existing) = bridge_request(&state, reqwest::Method::GET, &path, None).await?;
+    if !get_status.is_success() {
+        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": { "code": "NOT_FOUND", "message": "Shop not found." } }))));
+    }
+    let existing = unwrap_bridge_doc(raw_existing);
+    let owner_uid = existing.get("ownerUid").and_then(|v| v.as_str()).unwrap_or("");
+    if !is_support && owner_uid != caller_uid {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "code": "FORBIDDEN", "message": "You can only deactivate your own shops." } })),
+        ));
+    }
     let reason = payload.get("reason").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
     if reason.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Audit reason is required." } })),
+            Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Deactivation reason is required." } })),
         ));
     }
     let updates = json!({
         "isActive": false,
+        "isPrimary": false,
         "status": "inactive",
+        "deactivatedReason": reason,
         "deactivatedAt": Utc::now().to_rfc3339(),
+        "updatedAt": Utc::now().to_rfc3339(),
     });
-    let path = format!("/v1/bridge/firestore/Shops/{}", shop_id);
     let _ = bridge_request(&state, reqwest::Method::PATCH, &path, Some(updates.clone())).await;
-    record_support_audit_outbox(
-        &state,
-        &session,
-        "DEACTIVATE_SHOP",
-        &shop_id,
-        json!({}),
-        updates.clone(),
-        reason,
-    );
-    let _ = state.outbox_worker.flush_batch().await;
+    if is_support {
+        if let Ok(session) = require_support_headers(&headers) {
+            record_support_audit_outbox(&state, &session, "DEACTIVATE_SHOP", &shop_id, existing, updates, reason);
+            let _ = state.outbox_worker.flush_batch().await;
+        }
+    }
     Ok((StatusCode::OK, Json(json!({ "success": true, "shopId": shop_id, "status": "inactive" }))))
+}
+
+// ---------------------------------------------------------------------------
+// Driver Vehicle Profiles (1:N per ownerUid) -> `Vehicles/{vehicleId}`
+// ---------------------------------------------------------------------------
+
+async fn handle_list_vehicles(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let (caller_uid, _caller_role) = require_caller(&headers)?;
+    let mut query_parts: Vec<String> = vec!["limit=200".to_string()];
+    if params.get("mine").map(|s| s == "true").unwrap_or(false) {
+        query_parts.push(format!("ownerUid={}", caller_uid));
+    } else if let Some(owner) = params.get("ownerUid").filter(|s| !s.is_empty()) {
+        query_parts.push(format!("ownerUid={}", owner));
+    }
+    let path = format!("/v1/bridge/firestore/Vehicles?{}", query_parts.join("&"));
+    let (status, data) = bridge_request(&state, reqwest::Method::GET, &path, None).await?;
+    if !status.is_success() {
+        return Err((status, Json(data)));
+    }
+    let active_only = params.get("activeOnly").map(|s| s == "true").unwrap_or(false);
+    let vehicles: Vec<serde_json::Value> = data
+        .get("items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|item| {
+            if !active_only {
+                return true;
+            }
+            item.get("isActive").and_then(|v| v.as_bool()).unwrap_or(true)
+        })
+        .collect();
+    Ok((StatusCode::OK, Json(json!({ "success": true, "vehicles": vehicles }))))
+}
+
+async fn handle_create_vehicle(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let (caller_uid, caller_role) = require_caller(&headers)?;
+    let is_support = caller_role == "support";
+    if !is_support && caller_role != "vehicle" {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "code": "FORBIDDEN", "message": "Only Drivers or Support can create vehicles." } })),
+        ));
+    }
+    let owner_uid = if is_support {
+        payload.get("ownerUid").and_then(|v| v.as_str()).map(str::trim).unwrap_or("").to_string()
+    } else {
+        caller_uid.clone()
+    };
+    let vehicle_number = payload.get("vehicleNumber").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+    let vehicle_type = payload.get("vehicleType").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+    if owner_uid.is_empty() || vehicle_number.is_empty() || vehicle_type.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "ownerUid, vehicleNumber, and vehicleType are required." } })),
+        ));
+    }
+    let vehicle_id = format!("veh_{}", Uuid::new_v4().simple());
+    let is_primary = payload.get("isPrimary").and_then(|v| v.as_bool()).unwrap_or(false);
+    let now = Utc::now().to_rfc3339();
+    let doc = json!({
+        "id": vehicle_id,
+        "vehicleId": vehicle_id,
+        "ownerUid": owner_uid,
+        "supplierId": payload.get("supplierId").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()),
+        "vehicleNumber": vehicle_number.to_uppercase(),
+        "vehicleType": vehicle_type,
+        "capacityKg": payload.get("capacityKg").and_then(|v| v.as_f64()),
+        "capacityVolumeL": payload.get("capacityVolumeL").and_then(|v| v.as_f64()),
+        "refrigerated": payload.get("refrigerated").and_then(|v| v.as_bool()).unwrap_or(false),
+        "rcNumber": payload.get("rcNumber").and_then(|v| v.as_str()).map(str::trim),
+        "insuranceValidTill": payload.get("insuranceValidTill").and_then(|v| v.as_str()).map(str::trim),
+        "isPrimary": is_primary,
+        "isActive": true,
+        "createdAt": now,
+        "updatedAt": now,
+    });
+    if is_primary {
+        clear_other_primary_docs(&state, "Vehicles", &owner_uid, &vehicle_id).await;
+    }
+    let (status, res_body) = bridge_request(&state, reqwest::Method::POST, "/v1/bridge/firestore/Vehicles", Some(doc.clone())).await?;
+    if !status.is_success() {
+        return Err((status, Json(res_body)));
+    }
+    if is_support {
+        if let Ok(session) = require_support_headers(&headers) {
+            record_support_audit_outbox(&state, &session, "CREATE_VEHICLE", &vehicle_id, json!({}), doc.clone(), "Support vehicle creation");
+            let _ = state.outbox_worker.flush_batch().await;
+        }
+    }
+    Ok((StatusCode::CREATED, Json(json!({ "success": true, "vehicle": doc }))))
+}
+
+async fn handle_update_vehicle(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(vehicle_id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let (caller_uid, caller_role) = require_caller(&headers)?;
+    let is_support = caller_role == "support";
+    let path = format!("/v1/bridge/firestore/Vehicles/{}", vehicle_id);
+    let (get_status, raw_existing) = bridge_request(&state, reqwest::Method::GET, &path, None).await?;
+    if !get_status.is_success() {
+        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": { "code": "NOT_FOUND", "message": "Vehicle not found." } }))));
+    }
+    let existing = unwrap_bridge_doc(raw_existing);
+    let owner_uid = existing.get("ownerUid").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if !is_support && owner_uid != caller_uid {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "code": "FORBIDDEN", "message": "You can only update your own vehicles." } })),
+        ));
+    }
+    let mut updates = serde_json::Map::new();
+    for key in ["vehicleNumber", "vehicleType", "capacityKg", "capacityVolumeL", "refrigerated", "rcNumber", "insuranceValidTill", "isPrimary", "isActive"] {
+        if let Some(val) = payload.get(key) {
+            if key == "vehicleNumber" {
+                if let Some(s) = val.as_str() {
+                    updates.insert(key.to_string(), json!(s.trim().to_uppercase()));
+                    continue;
+                }
+            }
+            updates.insert(key.to_string(), val.clone());
+        }
+    }
+    updates.insert("updatedAt".to_string(), json!(Utc::now().to_rfc3339()));
+    if updates.get("isPrimary").and_then(|v| v.as_bool()).unwrap_or(false) {
+        clear_other_primary_docs(&state, "Vehicles", &owner_uid, &vehicle_id).await;
+    }
+    let (patch_status, res_body) = bridge_request(&state, reqwest::Method::PATCH, &path, Some(serde_json::Value::Object(updates.clone()))).await?;
+    if !patch_status.is_success() {
+        return Err((patch_status, Json(res_body)));
+    }
+    Ok((StatusCode::OK, Json(json!({ "success": true, "vehicleId": vehicle_id, "vehicle": res_body.get("item").or_else(|| res_body.get("doc")).cloned().unwrap_or(serde_json::Value::Object(updates)) }))))
+}
+
+async fn handle_deactivate_vehicle(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(vehicle_id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let (caller_uid, caller_role) = require_caller(&headers)?;
+    let is_support = caller_role == "support";
+    let path = format!("/v1/bridge/firestore/Vehicles/{}", vehicle_id);
+    let (get_status, raw_existing) = bridge_request(&state, reqwest::Method::GET, &path, None).await?;
+    if !get_status.is_success() {
+        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": { "code": "NOT_FOUND", "message": "Vehicle not found." } }))));
+    }
+    let existing = unwrap_bridge_doc(raw_existing);
+    let owner_uid = existing.get("ownerUid").and_then(|v| v.as_str()).unwrap_or("");
+    if !is_support && owner_uid != caller_uid {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "code": "FORBIDDEN", "message": "You can only deactivate your own vehicles." } })),
+        ));
+    }
+    let reason = payload.get("reason").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+    if reason.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Deactivation reason is required." } })),
+        ));
+    }
+    let updates = json!({
+        "isActive": false,
+        "isPrimary": false,
+        "status": "inactive",
+        "deactivatedReason": reason,
+        "deactivatedAt": Utc::now().to_rfc3339(),
+        "updatedAt": Utc::now().to_rfc3339(),
+    });
+    let _ = bridge_request(&state, reqwest::Method::PATCH, &path, Some(updates)).await;
+    Ok((StatusCode::OK, Json(json!({ "success": true, "vehicleId": vehicle_id, "status": "inactive" }))))
+}
+
+// ---------------------------------------------------------------------------
+// Supplier Company Profile -> `SupplierProfiles/{supplierId}`
+// ---------------------------------------------------------------------------
+
+async fn handle_get_supplier_company_profile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(supplier_id): Path<String>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let _ = require_caller(&headers)?;
+    let path = format!("/v1/bridge/firestore/SupplierProfiles/{}", supplier_id);
+    let (status, data) = bridge_request(&state, reqwest::Method::GET, &path, None).await?;
+    if status == StatusCode::NOT_FOUND {
+        return Ok((StatusCode::OK, Json(json!({ "success": true, "companyProfile": serde_json::Value::Null }))));
+    }
+    if !status.is_success() {
+        return Err((status, Json(data)));
+    }
+    let doc = unwrap_bridge_doc(data);
+    Ok((StatusCode::OK, Json(json!({ "success": true, "companyProfile": doc }))))
+}
+
+async fn handle_upsert_supplier_company_profile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(supplier_id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let (caller_uid, caller_role) = require_caller(&headers)?;
+    let is_support = caller_role == "support";
+    if !is_support && caller_role != "supplier" {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "code": "FORBIDDEN", "message": "Only Suppliers or Support can update company profiles." } })),
+        ));
+    }
+    if !is_support {
+        let caller_supplier = headers.get("x-supplier-id").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+        if !caller_supplier.is_empty() && caller_supplier != supplier_id && caller_uid != supplier_id {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": { "code": "FORBIDDEN", "message": "Cannot edit another Supplier's company profile." } })),
+            ));
+        }
+    }
+    let company_name = payload.get("companyName").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+    if company_name.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "companyName is required." } })),
+        ));
+    }
+    let now = Utc::now().to_rfc3339();
+    let get_path = format!("/v1/bridge/firestore/SupplierProfiles/{}", supplier_id);
+    let existing = match bridge_request(&state, reqwest::Method::GET, &get_path, None).await {
+        Ok((s, d)) if s.is_success() => unwrap_bridge_doc(d),
+        _ => json!({}),
+    };
+    let mut doc = serde_json::Map::new();
+    doc.insert("id".to_string(), json!(supplier_id));
+    doc.insert("supplierId".to_string(), json!(supplier_id));
+    doc.insert(
+        "ownerUid".to_string(),
+        json!(existing.get("ownerUid").and_then(|v| v.as_str()).unwrap_or(&caller_uid)),
+    );
+    doc.insert("companyName".to_string(), json!(company_name));
+    for key in ["legalName", "gstNumber", "fssaiNumber", "depotAddress", "villageId", "regionServed", "contactEmail", "vehicleCount", "productCategories"] {
+        if let Some(val) = payload.get(key) {
+            doc.insert(key.to_string(), val.clone());
+        } else if let Some(prev) = existing.get(key) {
+            doc.insert(key.to_string(), prev.clone());
+        }
+    }
+    let kyc_status = if is_support {
+        payload.get("kycStatus").and_then(|v| v.as_str())
+    } else {
+        None
+    }
+    .or_else(|| existing.get("kycStatus").and_then(|v| v.as_str()))
+    .unwrap_or("pending");
+    doc.insert("kycStatus".to_string(), json!(kyc_status));
+    doc.insert("isActive".to_string(), json!(true));
+    doc.insert(
+        "createdAt".to_string(),
+        json!(existing.get("createdAt").and_then(|v| v.as_str()).unwrap_or(&now)),
+    );
+    doc.insert("updatedAt".to_string(), json!(now));
+
+    let body = serde_json::Value::Object(doc.clone());
+    let (status, res_body) = if existing.get("supplierId").is_some() {
+        bridge_request(&state, reqwest::Method::PATCH, &get_path, Some(body.clone())).await?
+    } else {
+        bridge_request(&state, reqwest::Method::POST, "/v1/bridge/firestore/SupplierProfiles", Some(body.clone())).await?
+    };
+    if !status.is_success() {
+        return Err((status, Json(res_body)));
+    }
+    if is_support {
+        if let Ok(session) = require_support_headers(&headers) {
+            record_support_audit_outbox(&state, &session, "UPSERT_SUPPLIER_COMPANY_PROFILE", &supplier_id, existing, body.clone(), "Support company profile update");
+            let _ = state.outbox_worker.flush_batch().await;
+        }
+    }
+    Ok((StatusCode::OK, Json(json!({ "success": true, "companyProfile": body }))))
 }
 
 async fn handle_supplier_signup(
@@ -1897,6 +2337,97 @@ async fn handle_supplier_signup(
                 Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Verified phone number is required." } })),
             )
         })?;
+    let normalized_body_phone = normalize_phone(phone);
+
+    // Reject if an account/profile with a non-empty role already exists for this uid
+    let get_existing_path = format!("/v1/bridge/identity/users/{}", caller_uid);
+    let mut trusted_phone: Option<String> = headers
+        .get("x-user-phone")
+        .or_else(|| headers.get("x-firebase-phone"))
+        .and_then(|h| h.to_str().ok())
+        .map(normalize_phone)
+        .filter(|s| !s.is_empty());
+
+    if let Ok((existing_status, existing_data)) =
+        bridge_request(&state, reqwest::Method::GET, &get_existing_path, None).await
+    {
+        if existing_status.is_success() {
+            if let Some(existing_user) = existing_data.get("user") {
+                let existing_role = existing_user
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if !existing_role.is_empty() {
+                    return Err((
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": {
+                                "code": "ALREADY_EXISTS",
+                                "message": "An account already exists for this user."
+                            }
+                        })),
+                    ));
+                }
+                if trusted_phone.is_none() {
+                    trusted_phone = existing_user
+                        .get("phone_number")
+                        .or_else(|| existing_user.get("phone"))
+                        .and_then(|v| v.as_str())
+                        .map(normalize_phone)
+                        .filter(|s| !s.is_empty());
+                }
+            }
+        }
+    }
+    if let Ok(conn) = state.pool.get() {
+        let local_existing: Option<(String, Option<String>)> = conn
+            .query_row(
+                "SELECT role, phone_number FROM user_profiles WHERE user_id = ?1",
+                rusqlite::params![caller_uid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        if let Some((local_role, local_phone)) = local_existing {
+            if !local_role.trim().is_empty() {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": {
+                            "code": "ALREADY_EXISTS",
+                            "message": "An account already exists for this user."
+                        }
+                    })),
+                ));
+            }
+            if trusted_phone.is_none() {
+                trusted_phone = local_phone
+                    .as_deref()
+                    .map(normalize_phone)
+                    .filter(|s| !s.is_empty());
+            }
+        }
+    }
+    if let Some(ref tp) = trusted_phone {
+        if !normalized_body_phone.is_empty() && tp != &normalized_body_phone {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": {
+                        "code": "PHONE_MISMATCH",
+                        "message": "Submitted phone number does not match the authenticated account."
+                    }
+                })),
+            ));
+        }
+    }
+    let phone = if let Some(ref tp) = trusted_phone {
+        tp.as_str()
+    } else if !normalized_body_phone.is_empty() {
+        normalized_body_phone.as_str()
+    } else {
+        phone
+    };
     let gst_number = payload.get("gstNumber").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
     if let Some(gst) = gst_number {
         if gst.len() > 20 {
@@ -2000,11 +2531,12 @@ async fn handle_otp_check(
     State(state): State<AppState>,
     Json(payload): Json<serde_json::Value>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let phone = payload
+    let raw_phone = payload
         .get("phone")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .unwrap_or("");
+    let phone = normalize_phone(raw_phone);
     if phone.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -2063,39 +2595,372 @@ async fn handle_otp_attempt(
     State(state): State<AppState>,
     Json(payload): Json<serde_json::Value>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let phone = payload
+    let raw_phone = payload
         .get("phone")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .unwrap_or("");
+    let phone = normalize_phone(raw_phone);
     if phone.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Phone number is required." } })),
         ));
     }
+    let is_success = payload.get("success").and_then(|v| v.as_bool()) == Some(true)
+        || payload
+            .get("outcome")
+            .and_then(|v| v.as_str())
+            .map(|s| s.eq_ignore_ascii_case("success"))
+            .unwrap_or(false);
     let conn = state.pool.get().map_err(|e| {
         (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } })))
     })?;
-    let current_attempts: i64 = conn
+    let existing: Option<(i64, i64, i64)> = conn
         .query_row(
-            "SELECT failed_attempts FROM otp_throttle WHERE phone = ?1",
+            "SELECT failed_attempts, locked, last_sent_at FROM otp_throttle WHERE phone = ?1",
             rusqlite::params![phone],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .unwrap_or(0);
+        .ok();
+    let (current_attempts, current_locked, current_last_sent) = existing.unwrap_or((0, 0, 0));
+    if is_success {
+        if current_locked != 0 {
+            return Ok((
+                StatusCode::OK,
+                Json(json!({ "failedAttempts": current_attempts, "locked": true })),
+            ));
+        }
+        let _ = conn.execute(
+            "UPDATE otp_throttle SET failed_attempts = 0, updated_at = datetime('now') WHERE phone = ?1",
+            rusqlite::params![phone],
+        );
+        return Ok((
+            StatusCode::OK,
+            Json(json!({ "failedAttempts": 0, "locked": false })),
+        ));
+    }
     let next_attempts = current_attempts + 1;
-    let locked = next_attempts >= 3;
+    let locked = current_locked != 0 || next_attempts >= 3;
+    let insert_last_sent = if current_last_sent > 0 { current_last_sent } else { Utc::now().timestamp() };
     let _ = conn.execute(
         "INSERT INTO otp_throttle (phone, failed_attempts, locked, last_sent_at, updated_at)
-         VALUES (?1, ?2, ?3, 0, datetime('now'))
+         VALUES (?1, ?2, ?3, ?4, datetime('now'))
          ON CONFLICT(phone) DO UPDATE SET failed_attempts = excluded.failed_attempts, locked = excluded.locked, updated_at = datetime('now')",
-        rusqlite::params![phone, next_attempts, if locked { 1 } else { 0 }],
+        rusqlite::params![phone, next_attempts, if locked { 1 } else { 0 }, insert_last_sent],
     );
     Ok((
         StatusCode::OK,
         Json(json!({ "failedAttempts": next_attempts, "locked": locked })),
     ))
+}
+
+async fn handle_buyer_onboarding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let (uid, caller_role) = require_caller(&headers)?;
+    if matches!(caller_role.as_str(), "support" | "supplier" | "merchant" | "vehicle") {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "code": "PERMISSION_DENIED", "message": "Buyer onboarding is only allowed for buyer accounts." } })),
+        ));
+    }
+    let name = payload
+        .get("name")
+        .or_else(|| payload.get("displayName"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Buyer name is required." } })))
+        })?;
+    let village_id = payload
+        .get("villageId")
+        .or_else(|| payload.get("village_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "villageId is required." } })))
+        })?;
+    let now = Utc::now().to_rfc3339();
+    let user_doc = json!({
+        "id": uid,
+        "user_id": uid,
+        "role": "buyer",
+        "status": "approved",
+        "display_name": name,
+        "name": name,
+        "village_id": village_id,
+        "villageId": village_id,
+        "setup_incomplete": false,
+        "updated_at": now,
+    });
+    if let Ok(conn) = state.pool.get() {
+        let _ = conn.execute(
+            "INSERT INTO user_profiles (user_id, display_name, role, status, official_client, village_id, setup_incomplete, created_at, updated_at)
+             VALUES (?1, ?2, 'buyer', 'approved', 'pwa', ?3, 0, datetime('now'), datetime('now'))
+             ON CONFLICT(user_id) DO UPDATE SET display_name = excluded.display_name, role = 'buyer', status = 'approved', village_id = excluded.village_id, setup_incomplete = 0, updated_at = datetime('now')",
+            rusqlite::params![uid, name, village_id],
+        );
+        let _ = insert_outbox_event(
+            &conn,
+            &OutboxEvent {
+                id: Uuid::new_v4().to_string(),
+                service: state.service_name.clone(),
+                aggregate_type: "UserProfile".to_string(),
+                aggregate_id: uid.clone(),
+                operation: "UPSERT".to_string(),
+                payload: user_doc.clone(),
+                firestore_collection: "UserProfiles".to_string(),
+                created_at: Utc::now(),
+                synced_at: None,
+            },
+        );
+    }
+    let patch_path = format!("/v1/bridge/identity/users/{}", uid);
+    let _ = bridge_request(&state, reqwest::Method::PATCH, &patch_path, Some(user_doc.clone())).await;
+    let _ = state.outbox_worker.flush_batch().await;
+    Ok((StatusCode::OK, Json(json!({ "success": true, "user": user_doc }))))
+}
+
+async fn handle_create_supplier(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let session = require_support_headers(&headers)?;
+    if payload.get("password").or_else(|| payload.get("rawPassword")).is_some() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Raw passwords cannot be set; suppliers sign in via OTP or invite." } })),
+        ));
+    }
+    let name = payload
+        .get("name")
+        .or_else(|| payload.get("companyName"))
+        .or_else(|| payload.get("displayName"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Supplier name is required." } })))
+        })?;
+    let phone = payload
+        .get("phone")
+        .or_else(|| payload.get("phoneNumber"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Supplier phone number is required." } })))
+        })?;
+    let initial_status = payload
+        .get("status")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("approved");
+    if !matches!(initial_status, "approved" | "pending") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Initial status must be 'approved' or 'pending'." } })),
+        ));
+    }
+    let norm_phone = normalize_phone(phone);
+    let digits: String = norm_phone.chars().filter(|c| c.is_ascii_digit()).collect();
+    let user_id = format!("usr_supplier_{}", if digits.is_empty() { Uuid::new_v4().simple().to_string() } else { digits });
+    let supplier_id = format!("sup_{}", Uuid::new_v4().simple().to_string().chars().take(8).collect::<String>());
+    let now = Utc::now().to_rfc3339();
+    let mut doc = json!({
+        "id": user_id,
+        "user_id": user_id,
+        "supplierId": supplier_id,
+        "supplier_id": supplier_id,
+        "role": "supplier",
+        "status": initial_status,
+        "authProvisioning": "otp_or_invite",
+        "display_name": name,
+        "name": name,
+        "companyName": name,
+        "phone_number": norm_phone,
+        "phone": norm_phone,
+        "phone_masked": mask_phone(&norm_phone),
+        "created_at": now,
+        "updated_at": now,
+    });
+    for (src, dst) in [("gstin", "gstin"), ("gstNumber", "gstin"), ("villageId", "village_id"), ("regionServed", "region_served")] {
+        if let Some(v) = payload.get(src).filter(|x| !x.is_null()) {
+            doc[src] = v.clone();
+            doc[dst] = v.clone();
+        }
+    }
+    let (status, data) = bridge_request(&state, reqwest::Method::POST, "/v1/bridge/firestore/UserProfiles", Some(doc)).await?;
+    if !status.is_success() {
+        return Err((status, Json(data)));
+    }
+    let created = data.get("item").cloned().unwrap_or(data);
+    cache_user_in_sqlite(&state, &created);
+    record_support_audit_outbox(
+        &state,
+        &session,
+        "CREATE_SUPPLIER",
+        &user_id,
+        json!({}),
+        created.clone(),
+        "Support passwordless supplier creation",
+    );
+    let _ = state.outbox_worker.flush_batch().await;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "success": true, "userId": user_id, "supplierId": supplier_id, "supplier": normalize_partner(&created), "status": initial_status })),
+    ))
+}
+
+async fn handle_unlock_user_otp(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(target_uid): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let session = require_support_headers(&headers)?;
+    let reason = payload.get("reason").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+    if reason.is_empty() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": { "code": "REASON_REQUIRED", "message": "An audit reason is required to unlock OTP." } })),
+        ));
+    }
+    let mut raw_phone = payload
+        .get("phone")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    if raw_phone.is_none() {
+        let get_path = format!("/v1/bridge/identity/users/{}", target_uid);
+        if let Ok((st, data)) = bridge_request(&state, reqwest::Method::GET, &get_path, None).await {
+            if st.is_success() {
+                raw_phone = data
+                    .get("user")
+                    .and_then(|u| u.get("phone_number").or_else(|| u.get("phone")))
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+            }
+        }
+    }
+    let conn = state.pool.get().map_err(|e| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } })))
+    })?;
+    if raw_phone.is_none() {
+        raw_phone = conn
+            .query_row(
+                "SELECT phone_number FROM user_profiles WHERE user_id = ?1",
+                rusqlite::params![target_uid],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten();
+    }
+    if let Some(ref rp) = raw_phone {
+        let norm = normalize_phone(rp);
+        if !norm.is_empty() {
+            let _ = conn.execute(
+                "INSERT INTO otp_throttle (phone, failed_attempts, locked, last_sent_at, updated_at)
+                 VALUES (?1, 0, 0, 0, datetime('now'))
+                 ON CONFLICT(phone) DO UPDATE SET failed_attempts = 0, locked = 0, updated_at = datetime('now')",
+                rusqlite::params![norm],
+            );
+        }
+    }
+    drop(conn);
+    let patch_path = format!("/v1/bridge/identity/users/{}", target_uid);
+    let _ = bridge_request(
+        &state,
+        reqwest::Method::PATCH,
+        &patch_path,
+        Some(json!({ "otpLocked": false, "otpFailedAttempts": 0 })),
+    )
+    .await;
+    record_support_audit_outbox(
+        &state,
+        &session,
+        "UNLOCK_OTP",
+        &target_uid,
+        json!({ "otpLocked": true }),
+        json!({ "otpLocked": false, "otpFailedAttempts": 0 }),
+        reason,
+    );
+    let _ = state.outbox_worker.flush_batch().await;
+    Ok((StatusCode::OK, Json(json!({ "success": true, "userId": target_uid, "unlocked": true }))))
+}
+
+async fn handle_delete_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let (uid, caller_role) = require_caller(&headers)?;
+    if caller_role != "buyer" {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "code": "PERMISSION_DENIED", "message": "Only buyer accounts can self-deactivate." } })),
+        ));
+    }
+    let get_path = format!("/v1/bridge/identity/users/{}", uid);
+    if let Ok((st, data)) = bridge_request(&state, reqwest::Method::GET, &get_path, None).await {
+        if st.is_success() {
+            let stored_role = data
+                .get("user")
+                .and_then(|u| u.get("role"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("buyer");
+            if stored_role != "buyer" {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": { "code": "PERMISSION_DENIED", "message": "Only buyer accounts can self-deactivate." } })),
+                ));
+            }
+        }
+    }
+    let now = Utc::now().to_rfc3339();
+    let scrubbed = json!({
+        "status": "deactivated",
+        "display_name": "Deactivated User",
+        "name": "Deactivated User",
+        "phone_number": "",
+        "phone": "",
+        "phone_masked": "",
+        "email": "",
+        "village_id": "",
+        "villageId": "",
+        "deactivatedAt": now,
+        "updated_at": now,
+    });
+    if let Ok(conn) = state.pool.get() {
+        let _ = conn.execute(
+            "UPDATE user_profiles SET status = 'deactivated', display_name = 'Deactivated User', phone_number = NULL, village_id = NULL, updated_at = datetime('now') WHERE user_id = ?1",
+            rusqlite::params![uid],
+        );
+        let _ = insert_outbox_event(
+            &conn,
+            &OutboxEvent {
+                id: Uuid::new_v4().to_string(),
+                service: state.service_name.clone(),
+                aggregate_type: "UserProfile".to_string(),
+                aggregate_id: uid.clone(),
+                operation: "UPDATE".to_string(),
+                payload: scrubbed.clone(),
+                firestore_collection: "UserProfiles".to_string(),
+                created_at: Utc::now(),
+                synced_at: None,
+            },
+        );
+    }
+    let _ = bridge_request(&state, reqwest::Method::PATCH, &get_path, Some(scrubbed)).await;
+    let _ = state.outbox_worker.flush_batch().await;
+    Ok((StatusCode::OK, Json(json!({ "success": true, "userId": uid, "status": "deactivated" }))))
 }
 
 #[tokio::main]
@@ -2184,6 +3049,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/internal/sync-inbound", post(handle_inbound_sync))
         .route("/internal/reconcile", post(handle_reconcile))
         .route("/v1/auth/bootstrap", post(handle_bootstrap))
+        .route("/v1/auth/onboarding/buyer", post(handle_buyer_onboarding))
+        .route("/v1/auth/account", axum::routing::delete(handle_delete_account))
         .route("/v1/auth/otp/check", post(handle_otp_check))
         .route("/v1/auth/otp/attempt", post(handle_otp_attempt))
         .route("/auth/bootstrap", post(handle_bootstrap))
@@ -2198,7 +3065,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/users/:uid/approve", post(handle_approve_user))
         .route("/v1/users/:uid/reject", post(handle_reject_user))
         .route("/v1/users/:uid/suspension", post(handle_suspend_user).delete(handle_restore_user))
-        .route("/v1/suppliers", get(handle_list_suppliers))
+        .route("/v1/support/users/:uid/unlock-otp", post(handle_unlock_user_otp))
+        .route("/v1/suppliers", get(handle_list_suppliers).post(handle_create_supplier))
         .route("/v1/suppliers/signup", post(handle_supplier_signup))
         .route(
             "/v1/suppliers/:supplier_id/delegated-access",
@@ -2217,6 +3085,13 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/shops", get(handle_list_shops).post(handle_create_shop))
         .route("/v1/shops/:shop_id", patch(handle_update_shop))
         .route("/v1/shops/:shop_id/deactivate", post(handle_deactivate_shop))
+        .route("/v1/vehicles", get(handle_list_vehicles).post(handle_create_vehicle))
+        .route("/v1/vehicles/:vehicle_id", patch(handle_update_vehicle))
+        .route("/v1/vehicles/:vehicle_id/deactivate", post(handle_deactivate_vehicle))
+        .route(
+            "/v1/suppliers/:supplier_id/company-profile",
+            get(handle_get_supplier_company_profile).put(handle_upsert_supplier_company_profile),
+        )
         .route("/v1/notifications/:notification_id/read", patch(handle_mark_notification_read))
         .route("/v1/merchant/calendar", get(handle_get_merchant_calendar).put(handle_put_merchant_calendar))
         .layer(CorsLayer::permissive())

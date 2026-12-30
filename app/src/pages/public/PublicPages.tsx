@@ -34,6 +34,7 @@ interface PublicPlan {
   billingCycle: string;
   highlights: string[];
   targetRole: string;
+  description?: string;
 }
 
 const ROLE_ORDER: UserRole[] = ["supplier", "merchant", "vehicle", "buyer"];
@@ -108,22 +109,35 @@ export function PublicHomePage() {
         });
       }
       if (pRes.status === "fulfilled" && Array.isArray(pRes.value.plans)) {
+        const parsePrice = (val: unknown): number | null => {
+          if (typeof val === "number" && Number.isFinite(val)) return val;
+          if (val !== undefined && val !== null && val !== "") {
+            const n = Number(val);
+            if (Number.isFinite(n)) return n;
+          }
+          return null;
+        };
         setPlans(
           pRes.value.plans
-            .map((p: Record<string, unknown>) => ({
-              planId: String(p.planId || p.id || ""),
-              name: String(p.name || ""),
-              priceInr:
-                typeof p.priceInr === "number"
-                  ? p.priceInr
-                  : p.priceInr !== undefined && p.priceInr !== null && !Number.isNaN(Number(p.priceInr))
-                    ? Number(p.priceInr)
-                    : null,
-              billingCycle: String(p.billingCycle || "monthly"),
-              highlights: Array.isArray(p.highlights) ? p.highlights.map(String) : [],
-              targetRole: String(p.targetRole || "supplier"),
-            }))
-            .filter((p) => p.planId && p.name),
+            .map((p: Record<string, unknown>) => {
+              const rawPrice = p.monthly_price ?? p.priceInr ?? p.monthlyPrice;
+              const rawFeatures = Array.isArray(p.features)
+                ? p.features
+                : Array.isArray(p.highlights)
+                  ? p.highlights
+                  : [];
+              return {
+                planId: String(p.planId || p.id || ""),
+                name: String(p.name || ""),
+                priceInr: parsePrice(rawPrice),
+                billingCycle: String(p.billingCycle || p.billing_cycle || "monthly"),
+                highlights: rawFeatures.map(String).filter((s) => s.trim().length > 0),
+                targetRole: String(p.targetRole || p.target_role || "supplier"),
+                description: p.description ? String(p.description) : undefined,
+              };
+            })
+            .filter((p) => p.planId && p.name)
+            .sort((a, b) => (a.priceInr ?? Number.MAX_SAFE_INTEGER) - (b.priceInr ?? Number.MAX_SAFE_INTEGER)),
         );
       }
     });
@@ -457,6 +471,9 @@ export function PublicHomePage() {
                     <h3 className="text-lg font-bold text-[#141A16]">{plan.name}</h3>
                     <Badge tone="neutral">{plan.billingCycle}</Badge>
                   </div>
+                  {plan.description && (
+                    <p className="text-xs text-[#526058] leading-snug">{plan.description}</p>
+                  )}
                   <div className="text-3xl font-bold text-[#141A16] tabular-nums">
                     {plan.priceInr !== null ? `₹${plan.priceInr.toLocaleString("en-IN")}` : "Custom"}
                     {plan.priceInr !== null && (
@@ -554,7 +571,7 @@ export function PublicHomePage() {
         <Card className="lg:col-span-7 flex flex-col justify-between space-y-5 bg-[#10182C] text-white border-[#10182C]">
           <div className="space-y-2">
             <Badge tone="accent">For Regional Wholesale Suppliers</Badge>
-            <h2 className="text-2xl md:text-3xl font-bold tracking-tight">
+            <h2 className="text-2xl md:text-3xl font-bold tracking-tight text-white">
               Ready to Grow Your Village Distribution?
             </h2>
             <p className="text-sm md:text-base text-white/80 max-w-[56ch]">
@@ -683,7 +700,7 @@ export function SupplierQualificationPage() {
 
         <Card className="flex flex-wrap items-center justify-between gap-4 bg-[#10182C] text-white border-[#10182C]">
           <div className="space-y-1">
-            <h2 className="text-lg font-bold">Ready to start?</h2>
+            <h2 className="text-lg font-bold text-white">Ready to start?</h2>
             <p className="text-xs text-white/80">
               Preview the Supplier Portal and add draft Inventory &amp; Routes immediately while Support approves your account.
             </p>

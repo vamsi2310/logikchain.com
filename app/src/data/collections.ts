@@ -1,6 +1,9 @@
 /** Firestore collection names — same strings as functions/src/collections.ts */
 export const Col = {
   UserProfiles: "UserProfiles",
+  Shops: "Shops",
+  Vehicles: "Vehicles",
+  SupplierProfiles: "SupplierProfiles",
   Countries: "Countries",
   States: "States",
   Districts: "Districts",

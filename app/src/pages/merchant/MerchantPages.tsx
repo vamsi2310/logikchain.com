@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import {
   Storefront,
   CreditCard,
@@ -12,7 +13,7 @@ import {
   CalendarBlank,
 } from "@phosphor-icons/react";
 import { WorkspaceLayout, type NavItem } from "@/ui/Layout";
-import { Badge, Button, Card, ErrorBanner, Input, Select, StatTile } from "@/ui/primitives";
+import { Badge, Button, Card, ErrorBanner, Input, Modal, Select, StatTile } from "@/ui/primitives";
 import { WorkingDaysSchedulePanel } from "@/shared/ScheduleManager";
 import { formatMoney } from "@/format";
 import { useToast } from "@/state/toast";
@@ -26,13 +27,140 @@ import { MerchantRetailOrdersPanel } from "./MerchantRetailOrders";
 import { MerchantCalendarPanel } from "./MerchantCalendar";
 import { PamphletPreviewModal, type PamphletPreviewItem } from "@/shared/PamphletPreviewModal";
 
-const MERCHANT_NAV: NavItem[] = [
+export const MERCHANT_NAV: NavItem[] = [
   { to: "/gigs", label: "Gigs", icon: <Storefront size={18} />, end: true },
   { to: "/pickups", label: "Buyer Pickups", icon: <Package size={18} /> },
   { to: "/wholesale", label: "Wholesale", icon: <ShoppingCart size={18} /> },
   { to: "/credit", label: "Credit & Cash", icon: <CreditCard size={18} /> },
   { to: "/schedule", label: "Working Days", icon: <CalendarBlank size={18} /> },
+  { to: "/shop-profile", label: "Shop Profile", icon: <Storefront size={18} /> },
 ];
+
+function formatArrivalTime(raw: unknown): string {
+  if (!raw) return "";
+  const text = String(raw).trim();
+  if (!text) return "";
+  if (/^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}/.test(text)) {
+    const parsed = new Date(text.includes("T") ? text : text.replace(" ", "T"));
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+    return text.slice(11, 16);
+  }
+  return text;
+}
+
+interface ResolvedRouteStop {
+  id: string;
+  name: string;
+  arrival: string;
+}
+
+function resolveMerchantGigRouteInfo(
+  gig: Record<string, unknown>,
+  routesById: Record<string, Record<string, unknown>>,
+  villageNameById: Record<string, string>,
+): { routeName: string; stops: ResolvedRouteStop[] } {
+  const routeId = String(gig.routeId || gig.route_id || "").trim();
+  const route = routeId ? routesById[routeId] : undefined;
+  const routeName = String(
+    gig.routeName || gig.route_name || route?.name || route?.title || routeId || "",
+  ).trim();
+
+  const arrivingMap: Record<string, unknown> = {
+    ...(route?.arrivingTimes && typeof route.arrivingTimes === "object"
+      ? (route.arrivingTimes as Record<string, unknown>)
+      : {}),
+    ...(gig.arrivingTimes && typeof gig.arrivingTimes === "object"
+      ? (gig.arrivingTimes as Record<string, unknown>)
+      : {}),
+    ...(gig.arriving_times && typeof gig.arriving_times === "object"
+      ? (gig.arriving_times as Record<string, unknown>)
+      : {}),
+  };
+
+  const startRaw = String(gig.scheduledStartAt || gig.startDatetime || gig.start_datetime || "");
+  const startMs = startRaw ? new Date(startRaw).getTime() : Number.NaN;
+
+  const normalizeRawStops = (list: unknown): ResolvedRouteStop[] => {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set<string>();
+    const out: ResolvedRouteStop[] = [];
+    for (const entry of list) {
+      let id = "";
+      let name = "";
+      let arrival = "";
+      if (typeof entry === "string") {
+        id = entry.trim();
+        name = villageNameById[id] || id;
+      } else if (entry && typeof entry === "object") {
+        const obj = entry as Record<string, unknown>;
+        id = String(obj.villageId || obj.village_id || obj.id || "").trim();
+        name = String(obj.villageName || obj.village_name || obj.name || villageNameById[id] || id).trim();
+        arrival = formatArrivalTime(
+          obj.arrivalTime || obj.arrival_time || obj.arrivingTime || obj.arriving_time || obj.estimatedArrival || obj.scheduledArrival || obj.eta,
+        );
+        if (!arrival && Number.isFinite(startMs)) {
+          const offsetMin = Number(obj.etaOffsetMinutes ?? obj.eta_offset_minutes ?? obj.offsetMinutes ?? obj.minutesFromStart ?? Number.NaN);
+          if (Number.isFinite(offsetMin) && offsetMin >= 0) {
+            arrival = formatArrivalTime(new Date(startMs + offsetMin * 60_000).toISOString());
+          }
+        }
+      }
+      if (!name && !id) continue;
+      const dedupeKey = (id || name).toLowerCase();
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      if (!arrival) {
+        arrival = formatArrivalTime(arrivingMap[id] ?? arrivingMap[name]);
+      }
+      out.push({ id: id || name, name: name || id, arrival });
+    }
+    return out;
+  };
+
+  const gigStops = normalizeRawStops(gig.stops);
+  const routeStops = normalizeRawStops(route?.stops);
+  const routeVillageIds = normalizeRawStops(route?.villageIds ?? route?.village_ids);
+
+  const candidates = [routeStops, gigStops, routeVillageIds];
+  let best = gigStops;
+  for (const c of candidates) {
+    if (c.length > best.length) best = c;
+  }
+
+  const arrivalLookup = new Map<string, string>();
+  for (const s of [...gigStops, ...routeStops, ...routeVillageIds]) {
+    if (s.arrival) {
+      arrivalLookup.set(s.id.toLowerCase(), s.arrival);
+      arrivalLookup.set(s.name.toLowerCase(), s.arrival);
+    }
+  }
+  const merged = best.map((s) => ({
+    ...s,
+    arrival: s.arrival || arrivalLookup.get(s.id.toLowerCase()) || arrivalLookup.get(s.name.toLowerCase()) || "",
+  }));
+
+  return { routeName, stops: merged };
+}
+
+function formatCountdown(rawIso: string, nowMs: number, pastLabel: string): { text: string; isPast: boolean; isUrgent: boolean } {
+  const normalized = rawIso.includes("T") ? rawIso : rawIso.replace(" ", "T");
+  const targetMs = new Date(normalized).getTime();
+  if (!Number.isFinite(targetMs)) return { text: "", isPast: false, isUrgent: false };
+  const diffSec = Math.floor((targetMs - nowMs) / 1000);
+  if (diffSec <= 0) return { text: pastLabel, isPast: true, isUrgent: false };
+  const days = Math.floor(diffSec / 86400);
+  const hours = Math.floor((diffSec % 86400) / 3600);
+  const mins = Math.floor((diffSec % 3600) / 60);
+  const secs = diffSec % 60;
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (days > 0 || hours > 0) parts.push(`${hours}h`);
+  parts.push(`${mins}m`);
+  if (days === 0) parts.push(`${secs}s`);
+  return { text: parts.join(" "), isPast: false, isUrgent: diffSec < 3600 };
+}
 
 export function MerchantGigsPage() {
   const { profile } = useSession();
@@ -41,6 +169,9 @@ export function MerchantGigsPage() {
 
   const [gigs, setGigs] = useState<ApiGig[]>([]);
   const [orders, setOrders] = useState<ApiOrder[]>([]);
+  const [villages, setVillages] = useState<Array<{ id: string; name: string }>>([]);
+  const [routesById, setRoutesById] = useState<Record<string, Record<string, unknown>>>({});
+  const [merchantVillageId, setMerchantVillageId] = useState<string>(profile?.villageId || "");
   const [homeDelivery, setHomeDelivery] = useState(true);
   const [deliveryFee, setDeliveryFee] = useState("20");
   const [savingSettings, setSavingSettings] = useState(false);
@@ -49,6 +180,16 @@ export function MerchantGigsPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [hasOrdersOnly, setHasOrdersOnly] = useState(false);
   const [dateFilter, setDateFilter] = useState("");
+  const [activeStopsGig, setActiveStopsGig] = useState<(ApiGig & Record<string, unknown>) | null>(null);
+  const [activeOrder, setActiveOrder] = useState<ApiOrder | null>(null);
+  const [handoverOtp, setHandoverOtp] = useState("");
+  const [handoverBusy, setHandoverBusy] = useState(false);
+  const [handoverError, setHandoverError] = useState<FormattedError | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [activePamphlet, setActivePamphlet] = useState<{
     gigId: string;
     status: "scheduled" | "running";
@@ -57,23 +198,51 @@ export function MerchantGigsPage() {
 
   const loadData = useCallback(async () => {
     try {
-      const [gigsRows, ordersRows, uRes, upRes] = await Promise.all([
+      const [gigsRows, ordersRows, uRes, upRes, villagesRows, routesRows] = await Promise.all([
         fetchCollectionWithFallback<ApiGig>(Col.Gigs, [], async () => (await rustApi.listGigs()).gigs || [], 50),
         fetchCollectionWithFallback<ApiOrder>(Col.Orders, [], async () => (await rustApi.listOrders()).orders || [], 100),
         rustApi.getUser(merchantId).catch(() => ({ user: null as Record<string, unknown> | null })),
         rustApi.listMerchantUpcomingGigs().catch(() => ({ gigs: [] as Array<Record<string, unknown>> })),
+        fetchCollectionWithFallback<Record<string, unknown>>(
+          Col.Villages,
+          [],
+          async () => (await rustApi.getHierarchy()).villages || [],
+          150,
+        ).catch(() => []),
+        fetchCollectionWithFallback<Record<string, unknown>>(
+          Col.Routes,
+          [],
+          async () => (await rustApi.listRoutes()).routes || [],
+          100,
+        ).catch(() => []),
       ]);
       setGigs(gigsRows);
       setUpcomingGigs(upRes.gigs || []);
       setOrders(ordersRows);
+      setVillages(
+        villagesRows
+          .map((v) => ({ id: String(v.id || v.villageId || ""), name: String(v.name || "") }))
+          .filter((v) => v.id && v.name),
+      );
+      const nextRoutes: Record<string, Record<string, unknown>> = {};
+      for (const r of routesRows || []) {
+        for (const key of [r.id, r.routeId, r.route_id]) {
+          if (key) nextRoutes[String(key)] = r;
+        }
+      }
+      setRoutesById(nextRoutes);
       if (uRes.user) {
         setHomeDelivery(Boolean(uRes.user.home_delivery_enabled ?? true));
         setDeliveryFee(String(uRes.user.home_delivery_fee ?? 20));
+        const v = String(uRes.user.villageId || uRes.user.village_id || profile?.villageId || "");
+        if (v) setMerchantVillageId(v);
+      } else if (profile?.villageId) {
+        setMerchantVillageId(profile.villageId);
       }
     } catch {
       // Fallback safely
     }
-  }, [merchantId]);
+  }, [merchantId, profile?.villageId]);
 
   useEffect(() => {
     void loadData();
@@ -105,6 +274,83 @@ export function MerchantGigsPage() {
     }
   }
 
+  async function handleOrderModalCollectCash(order: ApiOrder) {
+    setHandoverBusy(true);
+    setHandoverError(null);
+    try {
+      await rustApi.collectRetailOrderCash(order.order_id, {
+        idempotencyKey: crypto.randomUUID(),
+        collectedAmount: Number(order.total_amount || 0),
+      });
+      setOrders((prev) =>
+        prev.map((o) => (o.order_id === order.order_id ? { ...o, payment_status: "paid" } : o)),
+      );
+      setActiveOrder((prev) => (prev?.order_id === order.order_id ? { ...prev, payment_status: "paid" } : prev));
+      push(`Cash ${formatMoney(order.total_amount)} collected.`, "success");
+    } catch (err) {
+      const formatted = formatAppError(err, "Collect cash");
+      setHandoverError(formatted);
+      push(formatted.message, "error");
+    } finally {
+      setHandoverBusy(false);
+    }
+  }
+
+  async function handleOrderModalResendOtp(orderId: string, channel: "sms" | "whatsapp") {
+    setHandoverBusy(true);
+    setHandoverError(null);
+    try {
+      await rustApi.resendRetailOrderOtp(orderId, {
+        idempotencyKey: crypto.randomUUID(),
+        channel,
+      });
+      push(`Pickup OTP resent to buyer via ${channel.toUpperCase()}.`, "info");
+    } catch (err) {
+      const formatted = formatAppError(err, "Resend OTP");
+      setHandoverError(formatted);
+      push(formatted.message, "error");
+    } finally {
+      setHandoverBusy(false);
+    }
+  }
+
+  async function handleOrderModalHandover(e: FormEvent) {
+    e.preventDefault();
+    if (!activeOrder) return;
+    const otp = handoverOtp.trim();
+    if (!otp) {
+      push("Enter the buyer's 6-digit Pickup OTP.", "error");
+      return;
+    }
+    const payStatus = String(activeOrder.payment_status || "").toLowerCase();
+    if (payStatus === "unpaid") {
+      push("Collect cash before completing handover.", "error");
+      return;
+    }
+    setHandoverBusy(true);
+    setHandoverError(null);
+    try {
+      await rustApi.completeRetailOrderPickup(activeOrder.order_id, {
+        idempotencyKey: crypto.randomUUID(),
+        otp,
+      });
+      setOrders((prev) =>
+        prev.map((o) => (o.order_id === activeOrder.order_id ? { ...o, status: "completed" } : o)),
+      );
+      setActiveOrder((prev) =>
+        prev?.order_id === activeOrder.order_id ? { ...prev, status: "completed" } : prev,
+      );
+      setHandoverOtp("");
+      push(`Order ${activeOrder.order_id} handed over.`, "success");
+    } catch (err) {
+      const formatted = formatAppError(err, "Verify OTP & handover");
+      setHandoverError(formatted);
+      push(formatted.message, "error");
+    } finally {
+      setHandoverBusy(false);
+    }
+  }
+
   async function handleOpenPamphlet(gigId: string, normalizedStatus: "scheduled" | "running") {
     try {
       const res = await rustApi.getMerchantGigPamphlet(gigId);
@@ -121,6 +367,10 @@ export function MerchantGigsPage() {
     return "other";
   };
 
+  const villageNameById: Record<string, string> = {};
+  for (const v of villages) villageNameById[v.id] = v.name;
+  const merchantVillageName = (merchantVillageId && villageNameById[merchantVillageId]) || merchantVillageId || "Your village";
+
   const visibleGigs = (upcomingGigs.length > 0 ? upcomingGigs : gigs)
     .map((raw) => raw as ApiGig & Record<string, unknown>)
     .filter((gig) => {
@@ -132,7 +382,8 @@ export function MerchantGigsPage() {
       if (hasOrdersOnly && linkedOrders.length === 0) return false;
       const q = searchQuery.trim().toLowerCase();
       if (q) {
-        const hay = `${gigId} ${String(gig.title || "")} ${(gig.stops || []).join(" ")}`.toLowerCase();
+        const routeInfo = resolveMerchantGigRouteInfo(gig, routesById, villageNameById);
+        const hay = `${gigId} ${String(gig.title || "")} ${routeInfo.routeName} ${routeInfo.stops.map((s) => s.name).join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       if (dateFilter) {
@@ -187,39 +438,147 @@ export function MerchantGigsPage() {
           const schedStart = String(gig.scheduledStartAt || gig.startDatetime || "");
           const cutoffAt = String(gig.wholesaleOrderCutoffAt || "");
           const linkedOrders = orders.filter((o) => o.gig_id === gigId);
+          const routeInfo = resolveMerchantGigRouteInfo(gig, routesById, villageNameById);
+          const displayRoute = routeInfo.routeName || String(gig.title || "Delivery Route");
+          const showDistinctTitle =
+            Boolean(gig.title) && String(gig.title).trim().toLowerCase() !== displayRoute.trim().toLowerCase();
+          const merchantStop = routeInfo.stops.find(
+            (s) =>
+              (merchantVillageId && s.id.toLowerCase() === merchantVillageId.toLowerCase()) ||
+              (merchantVillageName && s.name.toLowerCase() === merchantVillageName.toLowerCase()),
+          );
+          const driverName = String(gig.driverName || gig.driver_name || "").trim();
+          const vehicleNum = String(gig.vehicleNumber || gig.vehicle_number || "").trim();
+          const driverId = String(gig.driverId || gig.driver_id || "").trim();
+          const driverLabel =
+            driverName && vehicleNum
+              ? `${driverName} (${vehicleNum})`
+              : driverName || vehicleNum || driverId || "Not assigned yet";
+
           return (
-            <Card key={gigId} className="space-y-4">
+            <Card key={gigId} className="space-y-3.5">
               <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="text-xs font-semibold text-[#526058] tabular-nums">{gigId}</div>
-                  <h2 className="text-base font-bold text-[#141A16]">{String(gig.title || "Scheduled Delivery Gig")}</h2>
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-xs font-semibold text-[#526058] tabular-nums break-all">
+                    Gig: <strong className="text-[#141A16]">{gigId}</strong>
+                  </div>
+                  <h2 className="text-sm font-bold text-[#141A16]">
+                    <span className="font-semibold text-[#526058]">Route: </span>
+                    {displayRoute}
+                  </h2>
+                  {showDistinctTitle && (
+                    <div className="text-xs text-[#526058]">
+                      Title: <strong className="text-[#141A16]">{String(gig.title)}</strong>
+                    </div>
+                  )}
                 </div>
                 <Badge tone={normStatus === "running" ? "info" : "neutral"}>
                   {normStatus}
                 </Badge>
               </div>
-              <div className="text-xs text-[#526058] space-y-1">
-                {schedStart && <div>Scheduled Departure: <strong>{schedStart.slice(0, 16).replace("T", " ")}</strong></div>}
-                {cutoffAt && <div>Order Before (Cutoff): <strong>{cutoffAt.slice(0, 16).replace("T", " ")}</strong></div>}
+              <div className="text-xs text-[#526058] space-y-1.5">
+                {schedStart && (() => {
+                  const cd = formatCountdown(schedStart, nowMs, "Departed");
+                  const formatted = schedStart.slice(0, 16).replace("T", " ");
+                  return (
+                    <div className="tabular-nums">
+                      Departure:{" "}
+                      {cd.text ? (
+                        <>
+                          <strong className={cd.isPast ? "text-[#526058]" : cd.isUrgent ? "text-[#D85604]" : "text-[#0A7B71]"}>
+                            {cd.text}
+                          </strong>{" "}
+                          <span className="text-[#526058]">({formatted})</span>
+                        </>
+                      ) : (
+                        <strong className="text-[#141A16]">{formatted}</strong>
+                      )}
+                    </div>
+                  );
+                })()}
+                {cutoffAt && (() => {
+                  const cd = formatCountdown(cutoffAt, nowMs, "Cutoff passed");
+                  const formatted = cutoffAt.slice(0, 16).replace("T", " ");
+                  return (
+                    <div className="tabular-nums">
+                      Order Before (Cutoff):{" "}
+                      {cd.text ? (
+                        <>
+                          <strong className={cd.isPast ? "text-[#B42318]" : cd.isUrgent ? "text-[#D85604]" : "text-[#0A7B71]"}>
+                            {cd.text}
+                          </strong>{" "}
+                          <span className="text-[#526058]">({formatted})</span>
+                        </>
+                      ) : (
+                        <strong className="text-[#141A16]">{formatted}</strong>
+                      )}
+                    </div>
+                  );
+                })()}
                 <div>
-                  Tracking: Stop #{Number(gig.currentVillageIndex ?? 0) + 1} ({String(gig.currentVillageStatus || "none")})
+                  Driver: <strong className="text-[#141A16]">{driverLabel}</strong>
                 </div>
-                {gig.driver_name && <div>Driver: {String(gig.driver_name)} ({String(gig.vehicle_number || "")})</div>}
-                {(gig.stops || []).length > 0 && <div>Stops: {(gig.stops || []).join(" → ")}</div>}
+                <div>
+                  Tracking: <strong className="text-[#141A16]">Stop #{Number(gig.currentVillageIndex ?? 0) + 1} ({String(gig.currentVillageStatus || "none")})</strong>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#E2E6E1] bg-[#F7F8F6] px-2.5 py-2 tabular-nums">
+                  <div className="min-w-0">
+                    <span className="text-[#526058]">Your stop: </span>
+                    <strong className="text-[#141A16]">{merchantStop?.name || merchantVillageName}</strong>
+                    <span className="mx-1.5 text-[#CBD2C9]" aria-hidden="true">&middot;</span>
+                    <span className="text-[#0A7B71] font-semibold">
+                      {merchantStop?.arrival || "ETA TBD"}
+                    </span>
+                  </div>
+                  {routeInfo.stops.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveStopsGig(gig)}
+                      className="min-h-[44px] shrink-0 rounded-[8px] border border-[#CBD2C9] bg-white px-3 text-xs font-bold text-[#0A7B71] hover:border-[#0A7B71]"
+                    >
+                      All stops ({routeInfo.stops.length})
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="rounded-[8px] border border-[#E2E6E1] bg-[#F7F8F6] px-3 py-2 text-xs">
+              <div className="rounded-[8px] border border-[#E2E6E1] bg-[#F7F8F6] px-3 py-2 text-xs space-y-1.5">
                 <div className="font-semibold text-[#141A16]">
                   Linked Orders ({linkedOrders.length})
                 </div>
                 {linkedOrders.length > 0 && (
-                  <div className="mt-1 space-y-1 text-[#526058]">
-                    {linkedOrders.slice(0, 3).map((o) => (
-                      <div key={o.order_id} className="flex justify-between gap-2 tabular-nums">
-                        <span className="truncate">{o.order_id}</span>
-                        <span>{o.status.replace(/_/g, " ")} · {formatMoney(o.total_amount)}</span>
-                      </div>
-                    ))}
+                  <div className="max-h-48 overflow-y-auto space-y-1.5">
+                    {linkedOrders.map((o) => {
+                      const rawO = o as unknown as Record<string, unknown>;
+                      const addr = rawO.delivery_address && typeof rawO.delivery_address === "object"
+                        ? (rawO.delivery_address as Record<string, unknown>)
+                        : undefined;
+                      const buyerLabel = String(
+                        rawO.buyerName || rawO.buyer_name || addr?.recipientName || o.buyer_id || "",
+                      ).trim();
+                      return (
+                        <button
+                          key={o.order_id}
+                          type="button"
+                          onClick={() => {
+                            setHandoverOtp("");
+                            setHandoverError(null);
+                            setActiveOrder(o);
+                          }}
+                          className="w-full min-h-[44px] flex items-center justify-between gap-2 rounded-[8px] border border-[#E2E6E1] bg-white px-2.5 py-2 text-left tabular-nums hover:border-[#0A7B71] transition-colors"
+                        >
+                          <span className="min-w-0 flex flex-col">
+                            <span className="font-semibold text-[#0A7B71] truncate">{o.order_id}</span>
+                            {buyerLabel && (
+                              <span className="text-[11px] text-[#526058] truncate">Buyer: {buyerLabel}</span>
+                            )}
+                          </span>
+                          <span className="text-[#526058] shrink-0">
+                            {o.status.replace(/_/g, " ")} &middot; <strong className="text-[#141A16]">{formatMoney(o.total_amount)}</strong>
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -247,6 +606,222 @@ export function MerchantGigsPage() {
           </Card>
         )}
       </div>
+
+      <Modal
+        open={Boolean(activeStopsGig)}
+        onClose={() => setActiveStopsGig(null)}
+        title={
+          activeStopsGig
+            ? resolveMerchantGigRouteInfo(activeStopsGig, routesById, villageNameById).routeName ||
+              String(activeStopsGig.title || "Route Stops")
+            : "Route Stops"
+        }
+        subtitle={
+          activeStopsGig
+            ? `${resolveMerchantGigRouteInfo(activeStopsGig, routesById, villageNameById).stops.length} village stop(s)`
+            : undefined
+        }
+      >
+        {activeStopsGig && (() => {
+          const info = resolveMerchantGigRouteInfo(activeStopsGig, routesById, villageNameById);
+          return info.stops.length === 0 ? (
+            <p className="text-xs text-[#526058] py-4 text-center">No stops listed for this route.</p>
+          ) : (
+            <div className="max-h-[60vh] overflow-y-auto divide-y divide-[#E2E6E1] rounded-xl border border-[#E2E6E1]">
+              {info.stops.map((stop, idx) => {
+                const isYours =
+                  (merchantVillageId && stop.id.toLowerCase() === merchantVillageId.toLowerCase()) ||
+                  (merchantVillageName && stop.name.toLowerCase() === merchantVillageName.toLowerCase());
+                return (
+                  <div
+                    key={`${stop.id}-${idx}`}
+                    className={`flex items-center justify-between gap-3 px-3.5 py-3 text-xs tabular-nums ${
+                      isYours ? "bg-[#E6F4F2]" : "bg-white"
+                    }`}
+                  >
+                    <div className="min-w-0 flex items-center gap-2">
+                      <span className="font-bold text-[#526058] shrink-0">{idx + 1}.</span>
+                      <span className="font-semibold text-[#141A16]">{stop.name}</span>
+                      {isYours && <Badge tone="accent">Your village</Badge>}
+                    </div>
+                    <span className={`shrink-0 font-semibold ${isYours ? "text-[#0A7B71]" : "text-[#526058]"}`}>
+                      {stop.arrival || "ETA TBD"}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
+        <div className="flex justify-end pt-3">
+          <Button type="button" variant="secondary" className="min-h-[44px]" onClick={() => setActiveStopsGig(null)}>
+            Close
+          </Button>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(activeOrder)}
+        onClose={() => {
+          setActiveOrder(null);
+          setHandoverOtp("");
+          setHandoverError(null);
+        }}
+        title={activeOrder ? `Order ${activeOrder.order_id}` : "Order Details"}
+        subtitle={activeOrder ? `Gig: ${activeOrder.gig_id}` : undefined}
+      >
+        {activeOrder && (() => {
+          const normOrderStatus = String(activeOrder.status || "").toLowerCase();
+          const isFinalized = normOrderStatus === "completed" || normOrderStatus === "delivered" || normOrderStatus === "cancelled";
+          const isUnpaid = String(activeOrder.payment_status || "").toLowerCase() === "unpaid";
+          return (
+            <div className="space-y-3 text-xs">
+              {handoverError && (
+                <ErrorBanner
+                  title={handoverError.title}
+                  code={handoverError.code}
+                  message={handoverError.message}
+                  hint={handoverError.hint}
+                  onDismiss={() => setHandoverError(null)}
+                />
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E6E1] bg-[#F7F8F6] px-3 py-2.5 tabular-nums">
+                <div className="space-y-0.5">
+                  <div className="text-[#526058]">
+                    Buyer: <strong className="text-[#141A16]">
+                      {(() => {
+                        const rawO = activeOrder as unknown as Record<string, unknown>;
+                        const addr = rawO.delivery_address && typeof rawO.delivery_address === "object"
+                          ? (rawO.delivery_address as Record<string, unknown>)
+                          : undefined;
+                        return String(
+                          rawO.buyerName || rawO.buyer_name || addr?.recipientName || activeOrder.buyer_id || "Unknown buyer",
+                        ).trim();
+                      })()}
+                    </strong>
+                  </div>
+                  <div className="text-[#526058]">Status: <strong className="text-[#141A16] capitalize">{activeOrder.status.replace(/_/g, " ")}</strong></div>
+                  <div className="text-[#526058]">
+                    Payment: <strong className="text-[#141A16]">{activeOrder.payment_type || "cash"}</strong> ({activeOrder.payment_status || "pending"})
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="text-[#526058]">Total</div>
+                  <div className="text-sm font-bold text-[#141A16]">{formatMoney(activeOrder.total_amount)}</div>
+                </div>
+              </div>
+
+              {(activeOrder.items || []).length > 0 && (
+                <div className="divide-y divide-[#E2E6E1] rounded-xl border border-[#E2E6E1]">
+                  {(activeOrder.items || []).map((it, idx) => (
+                    <div key={`${it.skuId}-${idx}`} className="flex items-center justify-between gap-2 px-3 py-2 tabular-nums">
+                      <span className="font-semibold text-[#141A16]">{it.name || it.skuId}</span>
+                      <span className="text-[#526058] shrink-0">
+                        {it.qty} &times; {formatMoney(it.unitPrice ?? 0)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {!isFinalized ? (
+                <form onSubmit={handleOrderModalHandover} className="space-y-2.5 rounded-xl border border-[#BAE0DB] bg-[#F2FAF9] p-3">
+                  <div className="flex items-center gap-1.5 font-bold text-[#141A16]">
+                    <Key size={15} className="text-[#0A7B71]" />
+                    Pickup OTP &amp; Handover
+                  </div>
+                  {isUnpaid && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F59E0B] bg-[#FFFBEB] px-2.5 py-2 text-[#92400E]">
+                      <span className="font-semibold">Unpaid — collect cash first</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="min-h-[44px]"
+                        loading={handoverBusy}
+                        onClick={() => void handleOrderModalCollectCash(activeOrder)}
+                      >
+                        Collect Cash ({formatMoney(activeOrder.total_amount)})
+                      </Button>
+                    </div>
+                  )}
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="flex-1 min-w-0">
+                      <Input
+                        label="Buyer Pickup OTP"
+                        inputMode="numeric"
+                        maxLength={6}
+                        placeholder="Enter 6-digit OTP"
+                        value={handoverOtp}
+                        onChange={(e) => setHandoverOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      />
+                    </div>
+                    <Button
+                      type="submit"
+                      loading={handoverBusy}
+                      disabled={isUnpaid || handoverOtp.trim().length < 4}
+                      className="min-h-[44px] sm:self-end shrink-0"
+                    >
+                      <CheckCircle size={15} />
+                      Verify &amp; Hand Over
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      className="min-h-[44px]"
+                      disabled={handoverBusy}
+                      onClick={() => void handleOrderModalResendOtp(activeOrder.order_id, "sms")}
+                    >
+                      Resend OTP (SMS)
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      className="min-h-[44px]"
+                      disabled={handoverBusy}
+                      onClick={() => void handleOrderModalResendOtp(activeOrder.order_id, "whatsapp")}
+                    >
+                      Resend OTP (WhatsApp)
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <div className="flex items-center gap-2 rounded-xl border border-[#E2E6E1] bg-[#F7F8F6] px-3 py-2.5 font-semibold text-[#0A7B71]">
+                  <CheckCircle size={16} />
+                  Order is {activeOrder.status.replace(/_/g, " ")} — no OTP handover needed.
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
+                <Link
+                  to="/pickups"
+                  onClick={() => setActiveOrder(null)}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[10px] border border-[#CBD2C9] bg-white px-3 text-xs font-bold text-[#141A16] hover:border-[#0A7B71]"
+                >
+                  <Package size={15} />
+                  All Pickups
+                </Link>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="min-h-[44px]"
+                  onClick={() => {
+                    setActiveOrder(null);
+                    setHandoverOtp("");
+                    setHandoverError(null);
+                  }}
+                >
+                  Close
+                </Button>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
 
       <PamphletPreviewModal
         open={Boolean(activePamphlet)}
@@ -278,13 +853,13 @@ export function MerchantGigsPage() {
         }
         footer={
           activePamphlet?.status === "scheduled" ? (
-            <a
-              href="/wholesale"
+            <Link
+              to="/wholesale"
               className="inline-flex min-h-[44px] items-center gap-2 rounded-[8px] bg-[#0A7B71] px-4 text-xs font-semibold text-white hover:bg-[#085C54]"
             >
               <ShoppingCart size={15} />
               Place Wholesale Order
-            </a>
+            </Link>
           ) : undefined
         }
       />
@@ -426,13 +1001,13 @@ export function MerchantPickupsPage() {
                   >
                     <div className="flex-1">
                       <Input
-                        label={`Enter 6-digit code (demo: ${order.handover_otp})`}
+                        label="Enter 6-digit buyer pickup OTP"
                         inputMode="numeric"
                         maxLength={6}
                         value={codeInput[order.order_id] || ""}
                         error={codeError[order.order_id]}
                         onChange={(e) => setCodeInput((p) => ({ ...p, [order.order_id]: e.target.value }))}
-                        placeholder={order.handover_otp}
+                        placeholder="6-digit code"
                       />
                     </div>
                     <Button type="submit" size="md" className="mt-6">
@@ -519,7 +1094,12 @@ export function MerchantWholesalePage() {
       });
       setQtyMap({});
       await loadAll();
-      push(`Bulk order ${res.merchantOrderId} placed! Receipt OTP: ${res.handoverOtp}`, "success");
+      push(
+        res.handoverOtp
+          ? `Bulk order ${res.merchantOrderId} placed! Receipt OTP: ${res.handoverOtp}`
+          : `Bulk order ${res.merchantOrderId} placed!`,
+        "success",
+      );
     } catch (err) {
       const formatted = formatAppError(err, "Wholesale bulk order");
       setBannerError(formatted);
@@ -645,13 +1225,14 @@ export function MerchantWholesalePage() {
                     <Badge tone={st === "DELIVERED" ? "accent" : st === "CANCELLED" ? "danger" : "info"}>{st}</Badge>
                   </div>
                   <div className="text-xs text-[#526058]">
-                    {String(mo.payment_mode).toUpperCase()} · Total {formatMoney(Number(mo.total_amount))} · Receipt OTP: <strong>{String(mo.handover_otp)}</strong>
+                    {String(mo.payment_mode).toUpperCase()} · Total {formatMoney(Number(mo.total_amount))}
                   </div>
                 </div>
                 {st !== "DELIVERED" && st !== "CANCELLED" && (
                   <form onSubmit={(e) => void confirmReceipt(mo, e)} className="flex items-center gap-2">
                     <Input
-                      placeholder={String(mo.handover_otp)}
+                      placeholder="6-digit OTP"
+                      inputMode="numeric"
                       maxLength={6}
                       value={otpInput[id] || ""}
                       onChange={(e) => setOtpInput((p) => ({ ...p, [id]: e.target.value }))}
@@ -741,16 +1322,21 @@ export function MerchantCreditPage() {
 
   async function handleRepay(e: FormEvent) {
     e.preventDefault();
+    const amount = Number(repayAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      push("Enter a repayment amount greater than ₹0.", "error");
+      return;
+    }
     try {
       await rustApi.repayCredit({
         merchantId,
         supplierId: "sup_ongole_01",
-        amount: Number(repayAmount) || 0,
+        amount,
         repaymentChannel: repayChannel,
         notes: `Repayment via ${repayChannel}`,
       });
       await loadAll();
-      push(`Repayment of ${formatMoney(Number(repayAmount))} confirmed & credit headroom restored!`, "success");
+      push(`Repayment of ${formatMoney(amount)} confirmed & credit headroom restored!`, "success");
     } catch (err) {
       push(formatAppError(err, "Credit repayment").message, "error");
     }
@@ -802,7 +1388,11 @@ export function MerchantCreditPage() {
   async function handleConfirmOtp(handover: Record<string, any>) {
     setBannerError(null);
     const id = String(handover.handover_id);
-    const code = (otpConfirm[id] || String(handover.verification_code)).trim();
+    const code = (otpConfirm[id] || "").trim();
+    if (!/^[0-9]{6}$/.test(code)) {
+      push("Enter the 6-digit OTP presented verbally by the counterparty.", "error");
+      return;
+    }
     try {
       await rustApi.confirmCashHandover({
         handoverId: id,
@@ -850,7 +1440,7 @@ export function MerchantCreditPage() {
             </Button>
           </div>
           <form onSubmit={handleRepay} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-            <Input label="Amount (₹)" type="number" value={repayAmount} onChange={(e) => setRepayAmount(e.target.value)} />
+            <Input label="Amount (₹)" type="number" min={1} step="any" required value={repayAmount} onChange={(e) => setRepayAmount(e.target.value)} />
             <Select label="Channel" value={repayChannel} onChange={(e) => setRepayChannel(e.target.value)}>
               <option value="UPI">UPI Instant</option>
               <option value="CASH_TO_DRIVER">Cash to Driver</option>
@@ -928,7 +1518,7 @@ export function MerchantCreditPage() {
                     {String(item.from_actor)} &rarr; {String(item.to_actor)}
                   </div>
                   <div className="text-xs text-[#526058] tabular-nums">
-                    {id} &middot; Gig {String(item.gig_id)} &middot; OTP <strong>{String(item.verification_code)}</strong>
+                    {id} &middot; Gig {String(item.gig_id)} &middot; Ask counterparty for 6-digit OTP
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -940,11 +1530,12 @@ export function MerchantCreditPage() {
                   ) : (
                     <>
                       <Input
-                        placeholder={String(item.verification_code)}
+                        placeholder="6-digit OTP"
+                        inputMode="numeric"
                         maxLength={6}
-                        value={otpConfirm[id] ?? String(item.verification_code)}
+                        value={otpConfirm[id] ?? ""}
                         onChange={(e) => setOtpConfirm((p) => ({ ...p, [id]: e.target.value }))}
-                        className="w-24"
+                        className="w-28"
                       />
                       <Button size="sm" onClick={() => void handleConfirmOtp(item)}>
                         Confirm OTP

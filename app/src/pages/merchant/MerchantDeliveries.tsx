@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { where } from "firebase/firestore";
 import { CheckCircle, Package, WarningCircle } from "@phosphor-icons/react";
 import { rustApi } from "@/api/microservices";
 import { formatAppError } from "@/api/errors";
@@ -20,11 +21,11 @@ export function MerchantDeliveriesPanel() {
     if (!user) return;
     const rows = await fetchCollectionWithFallback<MerchantDeliverySubmission>(
       "MerchantDeliverySubmissions",
-      [],
+      [where("merchantId", "==", user.uid)],
       async () => [],
       50,
     ).catch(() => []);
-    setSubmissions(rows.filter((r) => !r.merchantId || r.merchantId === user.uid));
+    setSubmissions(rows.filter((r) => r.merchantId === user.uid));
   }, [user]);
 
   useEffect(() => {
@@ -68,7 +69,7 @@ export function MerchantDeliveriesPanel() {
       );
       setDisputeTargetId(null);
       setDisputeReason("");
-      push("Dispute submitted. Support, Supplier, and Driver have been notified.", "info");
+      push("Dispute submitted. Support and Supplier have been notified.", "info");
     } catch (err) {
       push(formatAppError(err, "Raise dispute").message, "error");
     } finally {

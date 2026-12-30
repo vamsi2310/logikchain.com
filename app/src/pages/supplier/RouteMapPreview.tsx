@@ -93,6 +93,9 @@ export interface StopOriginMetric {
   distanceKm: number;
 }
 
+// Session-scoped cache so reopening the same route never re-bills Routes API.
+const routePreviewCache = new globalThis.Map<string, { path: google.maps.LatLngLiteral[]; metrics: Record<string, StopOriginMetric>; totalKm: number }>();
+
 function DirectionsPolyline({
   stops,
   stopsKey,
@@ -134,51 +137,82 @@ function DirectionsPolyline({
 
     if (!routesLib) return;
 
-    const service = new routesLib.DirectionsService();
-    const renderer = new routesLib.DirectionsRenderer({
-      map,
-      suppressMarkers: true,
-      polylineOptions: { strokeColor: "#0A7B71", strokeWeight: 4, strokeOpacity: 0.9 },
-    });
+    // Keep strictly on the lowest Essentials tier (<= 10 intermediate waypoints, TRAFFIC_UNAWARE).
+    if (currentStops.length > 12) {
+      const { metrics, totalKm } = computeHaversineMetrics(currentStops);
+      onMetricsRef.current(metrics, totalKm);
+      return;
+    }
+
+    const cached = routePreviewCache.get(stopsKey);
+    if (cached) {
+      const cachedLine = new google.maps.Polyline({
+        path: cached.path,
+        strokeColor: "#0A7B71",
+        strokeWeight: 4,
+        strokeOpacity: 0.9,
+        map,
+      });
+      onMetricsRef.current(cached.metrics, cached.totalKm);
+      return () => {
+        cachedLine.setMap(null);
+      };
+    }
 
     const origin = { lat: first.lat, lng: first.lng };
     const destination = { lat: last.lat, lng: last.lng };
-    const waypoints = currentStops.slice(1, -1).map((s) => ({
+    const intermediates = currentStops.slice(1, -1).map((s) => ({
       location: { lat: s.lat, lng: s.lng },
-      stopover: true,
     }));
 
     let cancelled = false;
-    service
-      .route({
-        origin,
-        destination,
-        waypoints,
-        travelMode: google.maps.TravelMode.DRIVING,
-      })
+    let polylines: google.maps.Polyline[] = [];
+
+    routesLib.Route.computeRoutes({
+      origin,
+      destination,
+      intermediates: intermediates.length > 0 ? intermediates : undefined,
+      travelMode: google.maps.TravelMode.DRIVING,
+      routingPreference: "TRAFFIC_UNAWARE",
+      fields: ["path", "legs", "distanceMeters", "staticDurationMillis"],
+    })
       .then((res) => {
         if (cancelled) return;
-        renderer.setDirections(res);
-        const legs = res.routes[0]?.legs || [];
+        const route = res.routes?.[0];
+        if (!route) {
+          const { metrics, totalKm } = computeHaversineMetrics(currentStops);
+          onMetricsRef.current(metrics, totalKm);
+          return;
+        }
+        polylines = route.createPolylines({
+          polylineOptions: { strokeColor: "#0A7B71", strokeWeight: 4, strokeOpacity: 0.9 },
+        });
+        polylines.forEach((p) => p.setMap(map));
+        const legs = route.legs || [];
         const metricsMap: Record<string, StopOriginMetric> = {
           [first.id]: { distanceText: "0 km (Origin)", durationText: "0 min", distanceKm: 0 },
         };
         let cumMeters = 0;
-        let cumSeconds = 0;
+        let cumMillis = 0;
         legs.forEach((leg, i) => {
           const stop = currentStops[i + 1];
           if (!stop) return;
-          cumMeters += leg.distance?.value ?? 0;
-          cumSeconds += leg.duration?.value ?? 0;
+          cumMeters += leg.distanceMeters ?? 0;
+          cumMillis += leg.staticDurationMillis ?? leg.durationMillis ?? 0;
           const km = cumMeters / 1000;
-          const mins = Math.max(1, Math.round(cumSeconds / 60));
+          const mins = Math.max(1, Math.round(cumMillis / 60000));
           metricsMap[stop.id] = {
-            distanceText: km >= 1 ? `${km.toFixed(1)} km` : `${cumMeters} m`,
+            distanceText: km >= 1 ? `${km.toFixed(1)} km` : `${Math.round(cumMeters)} m`,
             durationText: mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins} min`,
             distanceKm: km,
           };
         });
-        onMetricsRef.current(metricsMap, Math.round((cumMeters / 1000) * 10) / 10);
+        const roundedKm = Math.round((cumMeters / 1000) * 10) / 10;
+        const cachedPath = (route.path || []).map((pt) => ({ lat: pt.lat, lng: pt.lng }));
+        if (cachedPath.length > 0) {
+          routePreviewCache.set(stopsKey, { path: cachedPath, metrics: metricsMap, totalKm: roundedKm });
+        }
+        onMetricsRef.current(metricsMap, roundedKm);
       })
       .catch(() => {
         if (cancelled) return;
@@ -188,7 +222,7 @@ function DirectionsPolyline({
 
     return () => {
       cancelled = true;
-      renderer.setMap(null);
+      polylines.forEach((p) => p.setMap(null));
     };
   }, [map, routesLib, stopsKey]);
 
@@ -266,9 +300,7 @@ export function RouteMapPreview({
 
   const authFallback = (
     <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-3 text-xs text-[#92400E]">
-      Map preview unavailable for{" "}
-      <span className="font-mono font-semibold">{typeof window !== "undefined" ? window.location.origin : "this origin"}</span>.
-      Authorize <span className="font-mono">{typeof window !== "undefined" ? `${window.location.origin}/*` : "this URL"}</span> in Google Cloud Console &rarr; Credentials &rarr; Maps API Key. Showing straight-line distance estimates.
+      Interactive map preview is temporarily unavailable. Showing straight-line distance estimates.
     </div>
   );
 
@@ -292,7 +324,7 @@ export function RouteMapPreview({
 
       {!apiKey ? (
         <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-3 text-xs text-[#92400E]">
-          Google Maps API key is not configured in this environment. Configure coordinates in Support → Villages and set the Maps key to view pins, driving distance, and ETA.
+          Interactive map preview is unavailable in this environment. Straight-line distance estimates are shown above.
         </div>
       ) : mapsAuthFailed ? (
         authFallback

@@ -41,6 +41,11 @@ export function StatusAndMicroservicesPage({ mode = "status" }: { mode?: "status
     void probe();
   }, [probe]);
 
+  const rustServices = services.filter((s) => s.id !== "gateway" && s.runtime !== "node-express");
+  const rustServicesCount =
+    gatewayUp && services.length > 0 ? rustServices.length : RUST_SERVICES_CATALOG.length;
+  const gatewayCount = gatewayUp && services.length > 0 ? services.length - rustServices.length : 0;
+  const totalServicesCount = gatewayUp && services.length > 0 ? services.length : RUST_SERVICES_CATALOG.length;
   const healthyCount = services.filter((s) => s.status === "healthy").length;
   const v2Count = services.filter((s) => s.firebase.contractVersion === "v2").length;
 
@@ -93,7 +98,7 @@ export function StatusAndMicroservicesPage({ mode = "status" }: { mode?: "status
                 : "Platform & Microservices Status"}
             </h1>
             <p className="text-sm text-[#526058] max-w-[64ch]">
-              12 domain-driven Rust (Axum) services with embedded SQLite WAL databases, unified behind the API Gateway and replicated to Cloud Firestore via the Firebase Sync Bridge.
+              {rustServicesCount} domain-driven Rust (Axum) services with embedded SQLite WAL databases, unified behind the API Gateway and replicated to Cloud Firestore via the Firebase Sync Bridge.
             </p>
           </div>
           <Button variant="secondary" onClick={() => void probe()} loading={loading}>
@@ -115,9 +120,13 @@ export function StatusAndMicroservicesPage({ mode = "status" }: { mode?: "status
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
           <StatTile
-            label="Rust Services"
-            value={RUST_SERVICES_CATALOG.length}
-            meta="Axum HTTP + SQLite WAL"
+            label={gatewayUp ? "Total Services" : "Rust Services"}
+            value={totalServicesCount}
+            meta={
+              gatewayUp && gatewayCount > 0
+                ? `${rustServicesCount} Rust Axum + ${gatewayCount} Gateway`
+                : "Axum HTTP + SQLite WAL"
+            }
             icon={<Cpu size={18} />}
           />
           <StatTile

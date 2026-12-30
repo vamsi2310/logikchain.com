@@ -84,7 +84,7 @@ export async function fetchSupplierProducts(supplierId: string): Promise<ApiSku[
   return Array.from(bySku.values());
 }
 
-const SUPPLIER_NAV: NavItem[] = [
+export const SUPPLIER_NAV: NavItem[] = [
   { to: "/dashboard", label: "Dashboard", icon: <ChartBar size={18} />, end: true },
   { to: "/inventory", label: "Inventory", icon: <Package size={18} /> },
   { to: "/pamphlets", label: "Pamphlets", icon: <ClipboardText size={18} /> },
@@ -93,6 +93,7 @@ const SUPPLIER_NAV: NavItem[] = [
   { to: "/partners", label: "Drivers & Merchants", icon: <Users size={18} /> },
   { to: "/schedule", label: "Working Days", icon: <CalendarBlank size={18} /> },
   { to: "/finance", label: "Finance & Credit", icon: <CurrencyInr size={18} /> },
+  { to: "/company-profile", label: "Company Profile", icon: <Users size={18} /> },
 ];
 
 export interface EmbeddedSupplierProps {
@@ -302,7 +303,7 @@ export function SupplierDashboardPage({ embedded, supplierId: overrideSupplierId
                 <div>
                   <div className="text-sm font-semibold text-[#141A16]">{String(activePlan.name || "")}</div>
                   <p className="text-xs text-[#526058] mt-0.5">
-                    {Array.isArray(activePlan.highlights) ? activePlan.highlights.map(String).join(" Â· ") : ""}
+                    {Array.isArray(activePlan.highlights) ? activePlan.highlights.map(String).join(" · ") : ""}
                   </p>
                   <p className="text-xs font-semibold text-[#10182C] mt-1">
                     {formatMoney((activePlan as { priceInr?: number; monthlyInr?: number }).priceInr ?? (activePlan as { monthlyInr?: number }).monthlyInr ?? 0)} / month
@@ -352,7 +353,7 @@ export function SupplierDashboardPage({ embedded, supplierId: overrideSupplierId
                       {formatMoney(Number(plan.priceInr || 0))} / {String(plan.billingCycle || "monthly")}
                     </div>
                     {highlights.length > 0 && (
-                      <p className="text-xs text-[#526058] mt-0.5">{highlights.join(" Â· ")}</p>
+                      <p className="text-xs text-[#526058] mt-0.5">{highlights.join(" · ")}</p>
                     )}
                   </div>
                   {isCurrent ? (
@@ -364,7 +365,7 @@ export function SupplierDashboardPage({ embedded, supplierId: overrideSupplierId
                       disabled={requestingPlanId === pid}
                       onClick={() => void requestUpgrade(pid)}
                     >
-                      {requestingPlanId === pid ? "Submittingâ€¦" : "Request Upgrade"}
+                      {requestingPlanId === pid ? "Submitting…" : "Request Upgrade"}
                     </Button>
                   )}
                 </div>
@@ -377,6 +378,145 @@ export function SupplierDashboardPage({ embedded, supplierId: overrideSupplierId
   );
 }
 
+function toIstDatetimeLocal(ms: number): string {
+  const d = new Date(ms + 5.5 * 3600 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
+
+function SupplierWholesaleOrdersPanel({ supplierId }: { supplierId: string }) {
+  const [orders, setOrders] = useState<Array<Record<string, unknown>>>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<"pending_dispatch" | "all">("pending_dispatch");
+
+  const loadOrders = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await rustApi.listMerchantWholesaleOrders();
+      const rows = (res.orders || []).filter((o) => {
+        const sid = String(o.supplierId ?? o.supplier_id ?? "");
+        return !sid || !supplierId || sid === supplierId;
+      });
+      setOrders(rows);
+    } catch (err) {
+      setError(formatAppError(err, "Load wholesale orders").message);
+    } finally {
+      setLoading(false);
+    }
+  }, [supplierId]);
+
+  useEffect(() => {
+    void loadOrders();
+  }, [loadOrders]);
+
+  const pendingDispatchCount = useMemo(
+    () => orders.filter((o) => String(o.status || "").toLowerCase() === "pending_dispatch").length,
+    [orders],
+  );
+  const visibleOrders = useMemo(
+    () =>
+      filter === "pending_dispatch"
+        ? orders.filter((o) => String(o.status || "").toLowerCase() === "pending_dispatch")
+        : orders,
+    [orders, filter],
+  );
+
+  return (
+    <Card className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-base font-bold text-[#141A16]">
+            Wholesale Orders Fulfillment
+          </h2>
+          <p className="text-xs text-[#526058]">
+            Incoming merchant wholesale orders awaiting dispatch from your hub.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant={filter === "pending_dispatch" ? "primary" : "secondary"}
+            onClick={() => setFilter("pending_dispatch")}
+          >
+            Pending Dispatch ({pendingDispatchCount})
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={filter === "all" ? "primary" : "secondary"}
+            onClick={() => setFilter("all")}
+          >
+            All ({orders.length})
+          </Button>
+          <Button type="button" size="sm" variant="secondary" onClick={() => void loadOrders()}>
+            Refresh
+          </Button>
+        </div>
+      </div>
+
+      {loading ? (
+        <p className="text-xs text-[#526058] py-2">Loading wholesale orders…</p>
+      ) : error ? (
+        <div
+          role="alert"
+          className="rounded-[10px] border border-[#FECACA] bg-[#FEF2F2] px-3 py-2.5 text-xs text-[#991B1B] flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>{error}</span>
+          <Button type="button" size="sm" variant="secondary" onClick={() => void loadOrders()}>
+            Retry
+          </Button>
+        </div>
+      ) : visibleOrders.length === 0 ? (
+        <p className="text-xs text-[#526058] py-2">
+          {filter === "pending_dispatch"
+            ? "No wholesale orders are currently in pending_dispatch status."
+            : "No wholesale orders found for this supplier hub yet."}
+        </p>
+      ) : (
+        <div className="divide-y divide-[#E2E6E1]">
+          {visibleOrders.map((o) => {
+            const id = String(o.id || "");
+            const status = String(o.status || "placed").toLowerCase();
+            const items = Array.isArray(o.items) ? (o.items as Array<Record<string, unknown>>) : [];
+            const totalAmt = Number(o.totalAmount ?? o.total_amount ?? 0);
+            return (
+              <div key={id} className="py-3 flex flex-wrap items-start justify-between gap-3 text-xs">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono font-bold text-[#141A16]">{id}</span>
+                    <Badge tone={status === "pending_dispatch" ? "warning" : status === "delivered" ? "accent" : "neutral"}>
+                      {status.replace(/_/g, " ")}
+                    </Badge>
+                    {Boolean(o.gigId || o.gig_id) && (
+                      <span className="text-[#526058]">Gig: {String(o.gigId || o.gig_id)}</span>
+                    )}
+                  </div>
+                  <div className="text-[#526058]">
+                    Merchant: <span className="font-medium text-[#141A16]">{String(o.merchantId || o.merchant_id || "—")}</span>
+                    {items.length > 0 && ` · ${items.length} line item(s)`}
+                    {Boolean(o.paymentMethod || o.payment_method) && ` · ${String(o.paymentMethod || o.payment_method).toUpperCase()}`}
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="text-sm font-bold text-[#141A16] tabular-nums">{formatMoney(totalAmt)}</div>
+                  {Boolean(o.createdAt || o.created_at) && (
+                    <div className="text-[11px] text-[#526058]">
+                      {new Date(String(o.createdAt || o.created_at)).toLocaleString()}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 export function SupplierGigsPage({ embedded, supplierId: overrideSupplierId }: EmbeddedSupplierProps = {}) {
   const { push } = useToast();
   const { supplierId, isSupportProxy } = useActiveSupplierId(overrideSupplierId);
@@ -386,8 +526,8 @@ export function SupplierGigsPage({ embedded, supplierId: overrideSupplierId }: E
   const [products, setProducts] = useState<ApiSku[]>([]);
   const [drivers, setDrivers] = useState<Array<Record<string, unknown>>>([]);
   const [gigIdInput, setGigIdInput] = useState("");
-  const [targetDate, setTargetDate] = useState(() => new Date(Date.now() + 26 * 3600 * 1000).toISOString().slice(0, 16));
-  const [orderCutoffAt, setOrderCutoffAt] = useState(() => new Date(Date.now() + 22 * 3600 * 1000).toISOString().slice(0, 16));
+  const [targetDate, setTargetDate] = useState(() => toIstDatetimeLocal(Date.now() + 26 * 3600 * 1000));
+  const [orderCutoffAt, setOrderCutoffAt] = useState(() => toIstDatetimeLocal(Date.now() + 22 * 3600 * 1000));
   const [routeId, setRouteId] = useState("");
   const [pamphletId, setPamphletId] = useState("");
   const [vehicle, setVehicle] = useState("");
@@ -998,9 +1138,13 @@ export function SupplierGigsPage({ embedded, supplierId: overrideSupplierId }: E
                         size="sm"
                         variant="secondary"
                         onClick={async () => {
-                          await rustApi.advanceGigStop(g.id, { advanceStop: true, stopStatus: "reached" });
-                          await loadAll();
-                          push(`Advanced ${g.id} to next village stop.`, "success");
+                          try {
+                            await rustApi.advanceGigStop(g.id, { advanceStop: true, stopStatus: "reached" });
+                            await loadAll();
+                            push(`Advanced ${g.id} to next village stop.`, "success");
+                          } catch (err) {
+                            push(formatAppError(err, "Advance stop").message, "error");
+                          }
                         }}
                       >
                         <ArrowRight size={14} />
@@ -1009,9 +1153,13 @@ export function SupplierGigsPage({ embedded, supplierId: overrideSupplierId }: E
                       <Button
                         size="sm"
                         onClick={async () => {
-                          await rustApi.completeGig(g.id);
-                          await loadAll();
-                          push(`Gig ${g.id} finalized & completed.`, "success");
+                          try {
+                            await rustApi.completeGig(g.id);
+                            await loadAll();
+                            push(`Gig ${g.id} finalized & completed.`, "success");
+                          } catch (err) {
+                            push(formatAppError(err, "Complete gig").message, "error");
+                          }
                         }}
                       >
                         <CheckCircle size={14} />
@@ -1026,6 +1174,8 @@ export function SupplierGigsPage({ embedded, supplierId: overrideSupplierId }: E
         })
         )}
       </div>
+
+      <SupplierWholesaleOrdersPanel supplierId={supplierId} />
     </SupplierViewFrame>
   );
 }
@@ -1187,7 +1337,9 @@ export function SupplierInventoryPage({ embedded, supplierId: overrideSupplierId
       await loadProducts();
       push("Updated inventory SKU!", "success");
     } catch (err) {
-      push(formatAppError(err, "Update SKU").message, "error");
+      const formatted = formatAppError(err, "Update SKU");
+      push(formatted.message, "error");
+      throw new Error(formatted.message);
     }
   }
 
@@ -1295,7 +1447,7 @@ export function SupplierInventoryPage({ embedded, supplierId: overrideSupplierId
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Button type="submit" size="sm" variant="primary" disabled={bulkUploading || !bulkText.trim()}>
-                {bulkUploading ? "Uploadingâ€¦" : "Upload & Upsert Batch"}
+                {bulkUploading ? "Uploading…" : "Upload & Upsert Batch"}
               </Button>
               {bulkResult && (
                 <span className="text-xs text-[#526058]">
@@ -1593,7 +1745,9 @@ export function SupplierPamphletsPage({ embedded, supplierId: overrideSupplierId
                   push(`Updated pamphlet (${payload.skuAllocations.length} inventory items)!`, "success");
                   await loadAll();
                 } catch (err) {
-                  push(formatAppError(err, "Update pamphlet").message, "error");
+                  const formatted = formatAppError(err, "Update pamphlet");
+                  push(formatted.message, "error");
+                  throw new Error(formatted.message);
                 }
               }}
             />
@@ -1732,7 +1886,7 @@ export function SupplierFinancePage({
                     <div key={String(r.id)} className="py-3 flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <div className="text-sm font-semibold text-[#141A16]">
-                          {String(r.merchant_id)} Â· {formatMoney(Number(r.current_limit))} &rarr; {formatMoney(Number(r.requested_limit))}
+                          {String(r.merchant_id)} · {formatMoney(Number(r.current_limit))} &rarr; {formatMoney(Number(r.requested_limit))}
                         </div>
                         <div className="text-xs text-[#526058]">{String(r.reason)}</div>
                       </div>
@@ -1740,9 +1894,13 @@ export function SupplierFinancePage({
                         <Button
                           size="sm"
                           onClick={async () => {
-                            await rustApi.reviewCreditIncrease(String(r.id), { decision: "approve", approvedAmount: r.requested_limit });
-                            await loadAll();
-                            push("Credit limit increase approved!", "success");
+                            try {
+                              await rustApi.reviewCreditIncrease(String(r.id), { decision: "approve", approvedAmount: r.requested_limit });
+                              await loadAll();
+                              push("Credit limit increase approved!", "success");
+                            } catch (err) {
+                              push(formatAppError(err, "Approve credit increase").message, "error");
+                            }
                           }}
                         >
                           Approve
@@ -1751,9 +1909,13 @@ export function SupplierFinancePage({
                           size="sm"
                           variant="danger"
                           onClick={async () => {
-                            await rustApi.reviewCreditIncrease(String(r.id), { decision: "reject" });
-                            await loadAll();
-                            push("Credit increase rejected.", "info");
+                            try {
+                              await rustApi.reviewCreditIncrease(String(r.id), { decision: "reject" });
+                              await loadAll();
+                              push("Credit increase rejected.", "info");
+                            } catch (err) {
+                              push(formatAppError(err, "Reject credit increase").message, "error");
+                            }
                           }}
                         >
                           Reject
@@ -1784,7 +1946,7 @@ export function SupplierFinancePage({
                     <tr key={String(p.id)}>
                       <td className="px-4 py-3">
                         <div className="font-semibold text-[#141A16]">{String(p.shop_name || p.user_id)}</div>
-                        <div className="text-xs text-[#526058]">Score {String(p.score)} Â· Overdue {formatMoney(Number(p.overdue_amount || 0))}</div>
+                        <div className="text-xs text-[#526058]">Score {String(p.score)} · Overdue {formatMoney(Number(p.overdue_amount || 0))}</div>
                       </td>
                       <td className="px-4 py-3 text-right font-semibold tabular-nums">{formatMoney(Number(p.credit_limit))}</td>
                       <td className="px-4 py-3 text-right tabular-nums">{formatMoney(Number(p.utilized_credit))}</td>
@@ -1798,9 +1960,13 @@ export function SupplierFinancePage({
                             size="sm"
                             variant="secondary"
                             onClick={async () => {
-                              await rustApi.grantCreditRelief(String(p.user_id), { extendedDays: 14 });
-                              await loadAll();
-                              push(`Granted 14-day harvest relief to ${String(p.user_id)}.`, "success");
+                              try {
+                                await rustApi.grantCreditRelief(String(p.user_id), { extendedDays: 14 });
+                                await loadAll();
+                                push(`Granted 14-day harvest relief to ${String(p.user_id)}.`, "success");
+                              } catch (err) {
+                                push(formatAppError(err, "Grant credit relief").message, "error");
+                              }
                             }}
                           >
                             +14d Relief
@@ -1809,9 +1975,13 @@ export function SupplierFinancePage({
                             size="sm"
                             variant={locked ? "primary" : "danger"}
                             onClick={async () => {
-                              await rustApi.toggleCreditLockdown(String(p.user_id), locked);
-                              await loadAll();
-                              push(locked ? "Unlocked credit line." : "Default lockdown applied (403 circuit breaker).", "info");
+                              try {
+                                await rustApi.toggleCreditLockdown(String(p.user_id), locked);
+                                await loadAll();
+                                push(locked ? "Unlocked credit line." : "Default lockdown applied (403 circuit breaker).", "info");
+                              } catch (err) {
+                                push(formatAppError(err, "Toggle credit lockdown").message, "error");
+                              }
                             }}
                           >
                             {locked ? "Unlock" : "Lock"}
@@ -1838,7 +2008,7 @@ export function SupplierFinancePage({
             </div>
             <Button onClick={() => void runPayoutBatch()} loading={busy} disabled={isSupportProxy}>
               <CheckCircle size={16} />
-              {busy ? "Processing..." : isSupportProxy ? "Blocked in Support Proxy" : "Run â‚¹4,850 Payout Batch"}
+              {busy ? "Processing..." : isSupportProxy ? "Blocked in Support Proxy" : "Run ₹4,850 Payout Batch"}
             </Button>
           </Card>
 
@@ -1852,7 +2022,7 @@ export function SupplierFinancePage({
                       {String(h.from_actor)} &rarr; {String(h.to_actor)}
                     </div>
                     <div className="text-xs text-[#526058] tabular-nums">
-                      {String(h.handover_id)} Â· {formatMoney(Number(h.declared_amount))} Â· OTP <strong>{String(h.verification_code)}</strong>
+                      {String(h.handover_id)} · {formatMoney(Number(h.declared_amount))} · OTP <strong>{String(h.verification_code)}</strong>
                     </div>
                   </div>
                   {h.status === "CONFIRMED" ? (
@@ -1862,14 +2032,18 @@ export function SupplierFinancePage({
                       <Button
                         size="sm"
                         onClick={async () => {
-                          await rustApi.confirmCashHandover({
-                            handoverId: h.handover_id,
-                            driverId: h.from_actor,
-                            receivedAmount: h.declared_amount,
-                            verificationCode: h.verification_code,
-                          });
-                          await loadAll();
-                          push(`Confirmed depot cash handover ${String(h.handover_id)}.`, "success");
+                          try {
+                            await rustApi.confirmCashHandover({
+                              handoverId: h.handover_id,
+                              driverId: h.from_actor,
+                              receivedAmount: h.declared_amount,
+                              verificationCode: h.verification_code,
+                            });
+                            await loadAll();
+                            push(`Confirmed depot cash handover ${String(h.handover_id)}.`, "success");
+                          } catch (err) {
+                            push(formatAppError(err, "Confirm cash handover").message, "error");
+                          }
                         }}
                       >
                         Confirm OTP
@@ -1878,19 +2052,23 @@ export function SupplierFinancePage({
                         size="sm"
                         variant="danger"
                         onClick={async () => {
-                          await rustApi.raiseCashDiscrepancy({
-                            driverId: String(h.driver_id || h.driverId || ""),
-                            declaredAmount: Number(h.declared_amount),
-                            countedAmount: Math.max(0, Number(h.declared_amount) - 500),
-                            reason: "CASH_SHORTFALL",
-                            notes: "â‚¹500 missing at depot cash count",
-                          });
-                          await loadAll();
-                          push("Shortage flagged! Driver payout custody gate locked (403).", "error");
+                          try {
+                            await rustApi.raiseCashDiscrepancy({
+                              driverId: String(h.driver_id || h.driverId || ""),
+                              declaredAmount: Number(h.declared_amount),
+                              countedAmount: Math.max(0, Number(h.declared_amount) - 500),
+                              reason: "CASH_SHORTFALL",
+                              notes: "₹500 missing at depot cash count",
+                            });
+                            await loadAll();
+                            push("Shortage flagged! Driver payout custody gate locked (403).", "error");
+                          } catch (err) {
+                            push(formatAppError(err, "Flag cash shortfall").message, "error");
+                          }
                         }}
                       >
                         <WarningCircle size={14} />
-                        Flag â‚¹500 Shortfall
+                        Flag ₹500 Shortfall
                       </Button>
                     </div>
                   )}
@@ -1906,10 +2084,10 @@ export function SupplierFinancePage({
                 <div key={String(pr.request_id)} className="py-3 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="text-sm font-semibold text-[#141A16]">
-                      {String(pr.driver_id)} Â· Gross {formatMoney(Number(pr.gross_amount))} (Net {formatMoney(Number(pr.net_amount))} after 1% TDS)
+                      {String(pr.driver_id)} · Gross {formatMoney(Number(pr.gross_amount))} (Net {formatMoney(Number(pr.net_amount))} after 1% TDS)
                     </div>
                     <div className="text-xs text-[#526058] tabular-nums">
-                      {String(pr.request_id)} {pr.utr ? `Â· ${String(pr.utr)}` : ""}
+                      {String(pr.request_id)} {pr.utr ? `· ${String(pr.utr)}` : ""}
                     </div>
                   </div>
                   {pr.status === "QUEUED" ? (
@@ -1917,9 +2095,13 @@ export function SupplierFinancePage({
                       size="sm"
                       disabled={isSupportProxy}
                       onClick={async () => {
-                        await rustApi.reviewPayoutRequest(String(pr.request_id), { decision: "approve" });
-                        await loadAll();
-                        push(`Settled IMPS transfer for ${String(pr.request_id)}.`, "success");
+                        try {
+                          await rustApi.reviewPayoutRequest(String(pr.request_id), { decision: "approve" });
+                          await loadAll();
+                          push(`Settled IMPS transfer for ${String(pr.request_id)}.`, "success");
+                        } catch (err) {
+                          push(formatAppError(err, "Disburse IMPS payout").message, "error");
+                        }
                       }}
                     >
                       {isSupportProxy ? "Blocked" : "Disburse IMPS"}
@@ -1945,7 +2127,7 @@ export function SupplierFinancePage({
           <Card className="space-y-3">
             <h2 className="text-base font-bold text-[#141A16]">Record Section 194C Government TDS Challan (UC-20)</h2>
             <form onSubmit={handleDepositChallan} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-              <Input label="7-digit Bank BSR Code" value={bsrCode} onChange={(e) => setBsrCode(e.target.value)} hint="Try '123' to test 422 circuit breaker" />
+              <Input label="7-digit Bank BSR Code" value={bsrCode} onChange={(e) => setBsrCode(e.target.value)} hint="7-digit bank branch BSR code" />
               <Input label="Challan Serial No" value={challanNo} onChange={(e) => setChallanNo(e.target.value)} />
               <Button type="submit">Deposit Pending TDS</Button>
             </form>
@@ -1965,9 +2147,9 @@ export function SupplierFinancePage({
                 {journals.slice(0, 14).map((je) => (
                   <tr key={String(je.id)}>
                     <td className="px-4 py-2.5 font-mono font-semibold text-[#141A16]">{String(je.account)}</td>
-                    <td className="px-4 py-2.5 text-[#526058]">{String(je.reference_id)} Â· {String(je.description)}</td>
-                    <td className="px-4 py-2.5 text-right tabular-nums">{Number(je.debit) > 0 ? formatMoney(Number(je.debit)) : "â€”"}</td>
-                    <td className="px-4 py-2.5 text-right tabular-nums">{Number(je.credit) > 0 ? formatMoney(Number(je.credit)) : "â€”"}</td>
+                    <td className="px-4 py-2.5 text-[#526058]">{String(je.reference_id)} · {String(je.description)}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums">{Number(je.debit) > 0 ? formatMoney(Number(je.debit)) : "—"}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums">{Number(je.credit) > 0 ? formatMoney(Number(je.credit)) : "—"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1982,7 +2164,7 @@ export function SupplierFinancePage({
 
 export function SupplierPartnersPage({ embedded, supplierId: overrideSupplierId }: EmbeddedSupplierProps = {}) {
   const { push } = useToast();
-  const { supplierId } = useActiveSupplierId(overrideSupplierId);
+  const { supplierId, isSupportProxy } = useActiveSupplierId(overrideSupplierId);
   const [drivers, setDrivers] = useState<Array<Record<string, unknown>>>([]);
   const [merchants, setMerchants] = useState<Array<Record<string, unknown>>>([]);
   const [routes, setRoutes] = useState<Array<Record<string, unknown>>>([]);
@@ -2158,7 +2340,7 @@ export function SupplierPartnersPage({ embedded, supplierId: overrideSupplierId 
         phone: editingPartner.phone.trim() || undefined,
         villageId: editingPartner.role === "merchant" ? editingPartner.villageId.trim() || undefined : undefined,
         routeId: editingPartner.role === "vehicle" ? editingPartner.routeId.trim() : undefined,
-        status: editingPartner.status,
+        ...(isSupportProxy ? { status: editingPartner.status } : {}),
         vehicleNumber: editingPartner.role === "vehicle" ? editingPartner.extraInfo.trim() : undefined,
         shopDetails: editingPartner.role === "merchant" ? editingPartner.extraInfo.trim() : undefined,
       });
@@ -2542,14 +2724,25 @@ export function SupplierPartnersPage({ embedded, supplierId: overrideSupplierId 
                   ))}
                 </Select>
               )}
-              <Select
-                label="Association Status"
-                value={editingPartner.status}
-                onChange={(e) => setEditingPartner((p) => (p ? { ...p, status: e.target.value } : p))}
-              >
-                <option value="approved">Approved</option>
-                <option value="suspended">Suspended</option>
-              </Select>
+              {isSupportProxy ? (
+                <Select
+                  label="Association Status"
+                  value={editingPartner.status}
+                  onChange={(e) => setEditingPartner((p) => (p ? { ...p, status: e.target.value } : p))}
+                >
+                  <option value="approved">Approved</option>
+                  <option value="suspended">Suspended</option>
+                </Select>
+              ) : (
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-[#526058]">Association Status</div>
+                  <div className="min-h-[40px] flex items-center">
+                    <Badge tone={editingPartner.status === "suspended" ? "warning" : "accent"}>
+                      {editingPartner.status}
+                    </Badge>
+                  </div>
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#DCE4EC]">
               <Button
@@ -3187,7 +3380,7 @@ export function SupplierSchedulePage({ embedded, supplierId: overrideSupplierId 
                   <div>
                     <div className="font-semibold text-[#141A16]">{String(s.name || sid)}</div>
                     <div className="text-[#526058]">
-                      Route: {String(s.routeId || "")} Â· {days} @ {String(s.departureTime || "")}
+                      Route: {String(s.routeId || "")} · {days} @ {String(s.departureTime || "")}
                     </div>
                   </div>
                   <Button size="sm" variant="secondary" onClick={() => void handleGenerateGig(sid)}>

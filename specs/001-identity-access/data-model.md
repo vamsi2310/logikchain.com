@@ -2,7 +2,7 @@
 
 All collections live directly in **Cloud Firestore** (sole system of record — zero local SQLite tables in `identity-service`).
 
-## `UserProfiles/{uid}`
+## `UserProfiles/{uid}` *(Personal Profile Only — All 5 Roles)*
 - `uid: string` *(opaque Firebase Auth UID preferred; legacy IDs read-compatible during transition)*
 - `role: "buyer" | "merchant" | "vehicle" | "supplier" | "support"` *(`"vehicle"` displayed as **Driver** in UI)*
 - `status: "pending" | "approved" | "suspended" | "rejected" | "deactivated"` *(no `"active"` alias)*
@@ -12,14 +12,38 @@ All collections live directly in **Cloud Firestore** (sole system of record — 
 - `phoneHash?: string` *(HMAC-SHA256 keyed lookup hash — never plaintext)*
 - `villageId?: string` *(FK → `Villages/{villageId}` owned by `002-platform-config`)*
 - `address?: string`, `locale: "en" | "hi" | "te" | "kn" | "ta" | "mr"`
-- `companyName?: string`, `gstNumber?: string`, `vehicleCount?: number`, `regionServed?: string`, `productCategories?: string[]`, `kycStatus?: "pending" | "verified" | "rejected"` *(supplier fields)*
-- `shopDetails?: object`, `vehicleNumber?: string`, `vehicleType?: string` *(descriptive non-privileged metadata)*
 - `activeSubscriptionId?: string` *(read-only reference; owned by `014-subscriptions-billing`)*
 - `approvedBy?: string`, `approvedAt?: Timestamp`
 - `rejectionReason?: string`, `rejectedBy?: string`, `rejectedAt?: Timestamp`
 - `suspensionReason?: string`, `suspendedBy?: string`, `suspendedAt?: Timestamp`
 - `deactivatedAt?: Timestamp` *(Buyer-only self-service deactivation)*
 - `createdAt: Timestamp`, `updatedAt: Timestamp`
+
+## `Shops/{shopId}` *(Merchant Shop Profile — 1:N per `ownerUid`)*
+- `shopId: string`, `ownerUid: string` *(Merchant UID)*, `supplierId?: string`
+- `shopName: string`, `address?: string`, `landmark?: string`
+- `villageId: string`, `pincode?: string`, `gstin?: string`
+- `openingHours?: string`, `isPrimary: boolean`, `isActive: boolean`
+- `createdAt: Timestamp`, `updatedAt: Timestamp`, `deactivatedAt?: Timestamp`
+- **Rules**: authenticated `read` (so Buyers/Suppliers see pickup shop names without exposing personal `UserProfiles`); `allow write: if false;` (backend `/v1/shops` only).
+
+## `Vehicles/{vehicleId}` *(Driver Vehicle Profile — 1:N per `ownerUid`)*
+- `vehicleId: string`, `ownerUid: string` *(Driver UID)*, `supplierId?: string`
+- `vehicleNumber: string`, `vehicleType: string` *(e.g., `mini_truck`, `auto`, `tempo`, `two_wheeler`, `van`)*
+- `capacityKg?: number`, `capacityVolumeL?: number`, `refrigerated?: boolean`
+- `rcNumber?: string`, `insuranceValidTill?: string`
+- `isPrimary: boolean`, `isActive: boolean`
+- `createdAt: Timestamp`, `updatedAt: Timestamp`, `deactivatedAt?: Timestamp`
+- **Rules**: authenticated `read` for active vehicle metadata (or owner/supplier/support); `allow write: if false;` (backend `/v1/vehicles` only).
+
+## `SupplierProfiles/{supplierId}` *(Supplier Company Profile)*
+- `supplierId: string`, `ownerUid: string` *(Supplier UID)*
+- `companyName: string`, `legalName?: string`, `gstNumber?: string`, `fssaiNumber?: string`
+- `depotAddress?: string`, `villageId?: string`, `regionServed?: string`
+- `productCategories?: string[]`, `contactEmail?: string`, `vehicleCount?: number`
+- `kycStatus: "pending" | "verified" | "rejected"`, `isActive: boolean`
+- `createdAt: Timestamp`, `updatedAt: Timestamp`
+- **Rules**: authenticated `read` (clean company names for Buyers/Merchants/Drivers without personal PII); `allow write: if false;` (backend `/v1/suppliers/:supplierId/company-profile` only).
 
 **Firestore Rule Constraints**:
 - `allow create, delete: if false;` (backend-only)

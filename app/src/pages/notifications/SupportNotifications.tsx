@@ -1,12 +1,37 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Broadcast, ChartBar, Megaphone, Sliders, Warning } from "@phosphor-icons/react";
-import { WorkspaceLayout } from "@/ui/Layout";
+import {
+  Broadcast,
+  ChartBar,
+  CurrencyInr,
+  GlobeHemisphereEast,
+  MagnifyingGlass,
+  Megaphone,
+  Package,
+  Scales,
+  ShieldCheck,
+  Sliders,
+  Tag,
+  Warning,
+} from "@phosphor-icons/react";
+import { WorkspaceLayout, type NavItem } from "@/ui/Layout";
 import { Badge, Button, Card, ErrorBanner, Input } from "@/ui/primitives";
 import { rustApi } from "@/api/microservices";
 import { formatAppError } from "@/api/errors";
 import { useToast } from "@/state/toast";
 import { useOnline } from "@/state/offline";
+import { LOCALES } from "@/state/locale";
 import type { NotificationCampaign, NotificationChannelConfig, NotificationChannelId } from "@/types/notifications";
+
+const SUPPORT_NAV: NavItem[] = [
+  { to: "/ops", label: "Ops & Disputes", icon: <ShieldCheck size={18} /> },
+  { to: "/users", label: "Search Users", icon: <MagnifyingGlass size={18} /> },
+  { to: "/cash", label: "Cash & Recon", icon: <CurrencyInr size={18} /> },
+  { to: "/config", label: "Location Directory", icon: <GlobeHemisphereEast size={18} /> },
+  { to: "/plans", label: "Subscription Plans", icon: <Package size={18} /> },
+  { to: "/categories", label: "Inventory Categories", icon: <Tag size={18} /> },
+  { to: "/audit", label: "TPAP, AML & Audit", icon: <Scales size={18} /> },
+  { to: "/support/notifications", label: "Notifications", icon: <Megaphone size={18} />, end: true },
+];
 
 const CHANNELS: Array<{ id: NotificationChannelId; label: string }> = [
   { id: "inApp", label: "In-App" },
@@ -16,7 +41,7 @@ const CHANNELS: Array<{ id: NotificationChannelId; label: string }> = [
 ];
 
 export function SupportNotificationsPage() {
-  const online = useOnline();
+  const { online } = useOnline();
   const { push } = useToast();
 
   const [channels, setChannels] = useState<NotificationChannelConfig[]>([]);
@@ -24,6 +49,7 @@ export function SupportNotificationsPage() {
   const [loading, setLoading] = useState(true);
   const [toggleReason, setToggleReason] = useState<Record<string, string>>({});
   const [busyChannel, setBusyChannel] = useState<string | null>(null);
+  const [confirmingChannelId, setConfirmingChannelId] = useState<string | null>(null);
 
   // Mass campaign form
   const [titleEn, setTitleEn] = useState("");
@@ -38,6 +64,7 @@ export function SupportNotificationsPage() {
   const [scheduledFor, setScheduledFor] = useState("");
   const [estimatedCount, setEstimatedCount] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
+  const [resumingCampaignId, setResumingCampaignId] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -67,19 +94,14 @@ export function SupportNotificationsPage() {
     void loadData();
   }, [loadData]);
 
-  async function handleToggleChannel(ch: NotificationChannelConfig) {
+  async function executeToggleChannel(ch: NotificationChannelConfig) {
     const reason = (toggleReason[ch.channelId] || "").trim();
     if (!reason) {
       push("Enter a mandatory audit reason before toggling a channel.", "error");
       return;
     }
     const nextEnabled = !ch.enabled;
-    if (ch.isTransactionalCapable && !nextEnabled) {
-      const confirmed = window.confirm(
-        `Warning: Disabling ${ch.channelId} affects transactional alerts (e.g., Pickup OTP resend) and will pause scheduled campaigns using this channel. Continue?`,
-      );
-      if (!confirmed) return;
-    }
+    setConfirmingChannelId(null);
     setBusyChannel(ch.channelId);
     try {
       const res = await rustApi.toggleSupportNotificationChannel(ch.channelId, {
@@ -101,6 +123,24 @@ export function SupportNotificationsPage() {
     }
   }
 
+  function handleToggleChannelClick(ch: NotificationChannelConfig) {
+    if (!online) {
+      push("Internet connection required to toggle notification channels.", "error");
+      return;
+    }
+    const reason = (toggleReason[ch.channelId] || "").trim();
+    if (!reason) {
+      push("Enter a mandatory audit reason before toggling a channel.", "error");
+      return;
+    }
+    const nextEnabled = !ch.enabled;
+    if (ch.isTransactionalCapable && !nextEnabled) {
+      setConfirmingChannelId(ch.channelId);
+      return;
+    }
+    void executeToggleChannel(ch);
+  }
+
   function buildFilters() {
     const f: Record<string, unknown> = {};
     if (filterRole) f.roles = [filterRole];
@@ -110,6 +150,10 @@ export function SupportNotificationsPage() {
   }
 
   async function handlePreviewAudience() {
+    if (!online) {
+      push("Internet connection required to preview audience count.", "error");
+      return;
+    }
     try {
       const res = await rustApi.previewNotificationCampaign({
         filters: buildFilters(),
@@ -123,12 +167,20 @@ export function SupportNotificationsPage() {
 
   async function handleSendCampaign(e: FormEvent) {
     e.preventDefault();
+    if (!online) {
+      push("Internet connection required to send campaigns.", "error");
+      return;
+    }
     if (!titleEn.trim() || !bodyEn.trim()) {
       push("English title and message are required.", "error");
       return;
     }
     if (selectedChannels.length === 0) {
       push("Select at least one delivery channel.", "error");
+      return;
+    }
+    if (estimatedCount === null) {
+      push("Preview audience count before sending or scheduling a campaign.", "error");
       return;
     }
     if (estimatedCount === 0) {
@@ -163,8 +215,37 @@ export function SupportNotificationsPage() {
     }
   }
 
+  async function handleResumeCampaign(camp: NotificationCampaign) {
+    if (!online) {
+      push("Internet connection required to resume campaigns.", "error");
+      return;
+    }
+    const resumeChannels = camp.channels?.length ? camp.channels : CHANNELS.map((c) => c.id);
+    const disabledChannels = resumeChannels.filter((cid) => {
+      const cfg = channels.find((x) => x.channelId === cid);
+      return cfg ? !cfg.enabled : false;
+    });
+    if (disabledChannels.length > 0) {
+      push(
+        `Cannot resume yet: ${disabledChannels.join(", ")} ${disabledChannels.length === 1 ? "is" : "are"} turned OFF globally. Turn ${disabledChannels.length === 1 ? "it" : "them"} ON first.`,
+        "error",
+      );
+      return;
+    }
+    setResumingCampaignId(camp.campaignId);
+    try {
+      await rustApi.resumeNotificationCampaign(camp.campaignId, { channels: resumeChannels });
+      push(`Campaign "${camp.titleEn}" resumed.`, "success");
+      await loadData();
+    } catch (err) {
+      push(formatAppError(err, "Resume campaign").message, "error");
+    } finally {
+      setResumingCampaignId(null);
+    }
+  }
+
   return (
-    <WorkspaceLayout title="Notifications & Campaigns" roleLabel="Support" navItems={[]}>
+    <WorkspaceLayout title="Notifications & Campaigns" roleLabel="Support" navItems={SUPPORT_NAV}>
       {!online && (
         <ErrorBanner
           tone="danger"
@@ -208,16 +289,44 @@ export function SupportNotificationsPage() {
                   value={toggleReason[ch.channelId] || ""}
                   onChange={(e) => setToggleReason((prev) => ({ ...prev, [ch.channelId]: e.target.value }))}
                 />
-                <Button
-                  size="sm"
-                  variant={ch.enabled ? "danger" : "primary"}
-                  className="w-full min-h-[44px]"
-                  loading={busyChannel === ch.channelId}
-                  disabled={!online}
-                  onClick={() => void handleToggleChannel(ch)}
-                >
-                  Turn {ch.enabled ? "OFF" : "ON"}
-                </Button>
+                {confirmingChannelId === ch.channelId ? (
+                  <div className="rounded-[8px] border border-[#F59E0B] bg-[#FFFBEB] p-3 space-y-2.5">
+                    <p className="text-xs font-medium text-[#92400E]">
+                      Disabling <strong>{ch.channelId}</strong> affects transactional alerts (e.g., Pickup OTP resend) and will pause scheduled campaigns using this channel. Continue?
+                    </p>
+                    <div className="flex gap-2">
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        className="flex-1 min-h-[44px]"
+                        loading={busyChannel === ch.channelId}
+                        disabled={!online}
+                        onClick={() => void executeToggleChannel(ch)}
+                      >
+                        Confirm Turn OFF
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="min-h-[44px]"
+                        onClick={() => setConfirmingChannelId(null)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant={ch.enabled ? "danger" : "primary"}
+                    className="w-full min-h-[44px]"
+                    loading={busyChannel === ch.channelId}
+                    disabled={!online}
+                    onClick={() => handleToggleChannelClick(ch)}
+                  >
+                    Turn {ch.enabled ? "OFF" : "ON"}
+                  </Button>
+                )}
               </div>
             ))}
           </div>
@@ -230,7 +339,7 @@ export function SupportNotificationsPage() {
           <div>
             <h2 className="text-base font-bold text-[#141A16]">Mass Notification Campaign</h2>
             <p className="text-xs text-[#526058]">
-              Any Support agent can send or schedule directly after previewing audience count. Aggregate metrics are retained indefinitely in Cloud Firestore.
+              Any Support agent can send or schedule directly after previewing audience count. English copy serves as the fallback for all 6 supported locales (EN, HI, TE, KN, TA, MR), with optional Telugu override below. Aggregate metrics are retained indefinitely in Cloud Firestore.
             </p>
           </div>
         </div>
@@ -247,7 +356,10 @@ export function SupportNotificationsPage() {
             <select
               aria-label="Filter role"
               value={filterRole}
-              onChange={(e) => setFilterRole(e.target.value)}
+              onChange={(e) => {
+                setFilterRole(e.target.value);
+                setEstimatedCount(null);
+              }}
               className="min-h-[44px] rounded-[8px] border border-[#CBD2C9] bg-white px-3 text-sm"
             >
               <option value="">All Roles</option>
@@ -259,7 +371,10 @@ export function SupportNotificationsPage() {
             <select
               aria-label="Filter status"
               value={filterStatus}
-              onChange={(e) => setFilterStatus(e.target.value)}
+              onChange={(e) => {
+                setFilterStatus(e.target.value);
+                setEstimatedCount(null);
+              }}
               className="min-h-[44px] rounded-[8px] border border-[#CBD2C9] bg-white px-3 text-sm"
             >
               <option value="">All Statuses</option>
@@ -269,12 +384,18 @@ export function SupportNotificationsPage() {
             <select
               aria-label="Filter language"
               value={filterLocale}
-              onChange={(e) => setFilterLocale(e.target.value)}
+              onChange={(e) => {
+                setFilterLocale(e.target.value);
+                setEstimatedCount(null);
+              }}
               className="min-h-[44px] rounded-[8px] border border-[#CBD2C9] bg-white px-3 text-sm"
             >
               <option value="">All Languages</option>
-              <option value="en">English</option>
-              <option value="te">తెలుగు</option>
+              {LOCALES.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.endonym} ({l.english})
+                </option>
+              ))}
             </select>
           </div>
 
@@ -289,11 +410,12 @@ export function SupportNotificationsPage() {
                     type="checkbox"
                     checked={checked}
                     disabled={disabledGlobally}
-                    onChange={(e) =>
+                    onChange={(e) => {
                       setSelectedChannels((prev) =>
                         e.target.checked ? [...prev, c.id] : prev.filter((x) => x !== c.id),
-                      )
-                    }
+                      );
+                      setEstimatedCount(null);
+                    }}
                     className="h-4 w-4 accent-[#007CB8]"
                   />
                   <span>{c.label}{disabledGlobally ? " (OFF globally)" : ""}</span>
@@ -316,7 +438,12 @@ export function SupportNotificationsPage() {
                 Estimated recipients: {estimatedCount}
               </Badge>
             )}
-            <Button type="submit" className="min-h-[44px]" loading={sending} disabled={!online || estimatedCount === 0}>
+            <Button
+              type="submit"
+              className="min-h-[44px]"
+              loading={sending}
+              disabled={!online || estimatedCount === null || estimatedCount === 0}
+            >
               {scheduledFor ? "Schedule Campaign" : "Send Campaign Now"}
             </Button>
           </div>
@@ -336,12 +463,26 @@ export function SupportNotificationsPage() {
               <div key={camp.campaignId} className="rounded-[10px] border border-[#E2E6E1] p-3.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-sm font-bold text-[#141A16]">{camp.titleEn}</span>
-                  <Badge tone={camp.status === "paused" ? "warning" : camp.status === "sent" ? "accent" : "info"}>
-                    {camp.status}
-                  </Badge>
+                  <div className="flex items-center gap-2">
+                    <Badge tone={camp.status === "paused" ? "warning" : camp.status === "sent" ? "accent" : "info"}>
+                      {camp.status}
+                    </Badge>
+                    {camp.status === "paused" && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="min-h-[44px]"
+                        loading={resumingCampaignId === camp.campaignId}
+                        disabled={!online}
+                        onClick={() => void handleResumeCampaign(camp)}
+                      >
+                        Resume Campaign
+                      </Button>
+                    )}
+                  </div>
                 </div>
                 {camp.pausedReason && <p className="text-xs text-[#92400E]">Paused: {camp.pausedReason}</p>}
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-[11px] text-[#526058] tabular-nums">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 text-[11px] text-[#526058] tabular-nums">
                   <div>Sent: <strong className="text-[#141A16]">{camp.metrics?.sent ?? 0}</strong></div>
                   <div>Delivered: <strong className="text-[#141A16]">{camp.metrics?.delivered ?? 0}</strong></div>
                   <div>Viewed: <strong className="text-[#141A16]">{camp.metrics?.viewed ?? 0}</strong></div>

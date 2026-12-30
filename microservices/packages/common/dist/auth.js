@@ -73,8 +73,10 @@ async function appCheckMiddleware(req, res, next) {
     const appCheckToken = req.header('X-Firebase-AppCheck');
     const context = req.clientContext || extractClientContext(req);
     req.clientContext = context;
-    // In production, enforce App Check unless explicitly disabled
-    const enforceAppCheck = process.env.ENFORCE_APP_CHECK === 'true';
+    // Fail closed on App Check in production, test, or when explicitly enabled
+    const enforceAppCheck = process.env.NODE_ENV === 'production' ||
+        process.env.NODE_ENV === 'test' ||
+        process.env.ENFORCE_APP_CHECK === 'true';
     if (!appCheckToken) {
         if (enforceAppCheck) {
             res.status(401).json({
@@ -115,12 +117,21 @@ function authMiddleware(requiredRoles) {
             });
             return;
         }
-        const token = authHeader.substring(7);
+        const token = authHeader.substring(7).trim();
+        if (!token) {
+            res.status(401).json({
+                error: { code: 'UNAUTHENTICATED', message: 'Missing or malformed Authorization header.' }
+            });
+            return;
+        }
         try {
             const adminApp = getFirebaseAdmin();
             const decoded = await adminApp.auth().verifyIdToken(token);
             const role = decoded.role || 'buyer';
-            const status = decoded.status || 'active';
+            const status = decoded.status || 'approved';
+            const supplierId = typeof decoded.supplierId === 'string' && decoded.supplierId.trim()
+                ? decoded.supplierId.trim()
+                : undefined;
             if (status === 'suspended') {
                 res.status(403).json({
                     error: { code: 'USER_SUSPENDED', message: 'Your account is suspended.' }
@@ -142,6 +153,7 @@ function authMiddleware(requiredRoles) {
                 phoneNumber: decoded.phone_number,
                 role,
                 status,
+                supplierId,
                 claims: decoded,
             };
             const context = req.clientContext || extractClientContext(req);

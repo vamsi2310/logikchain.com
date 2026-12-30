@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { Truck, CurrencyInr, Bell, MapPin, Bank, ShieldCheck, WarningCircle, Clock, NavigationArrow, CheckCircle, FolderOpen } from "@phosphor-icons/react";
-import { collection, onSnapshot, query, where } from "firebase/firestore";
+import { Truck, CurrencyInr, Bell, MapPin, Bank, ShieldCheck, WarningCircle, Clock, NavigationArrow, CheckCircle, FolderOpen, WifiSlash } from "@phosphor-icons/react";
 import { WorkspaceLayout, type NavItem } from "@/ui/Layout";
 import { Badge, Button, Card, ErrorBanner, Input, Select, StatTile } from "@/ui/primitives";
 import { DriverShiftSchedulePanel } from "@/shared/ScheduleManager";
@@ -11,17 +10,17 @@ import { rustApi, type ApiGig, type ApiOrder } from "@/api/microservices";
 import { formatAppError, type FormattedError } from "@/api/errors";
 import { Col } from "@/data/collections";
 import { fetchCollectionWithFallback } from "@/data/firestore";
-import { getDb } from "@/firebase/app";
 import { registerWebPushToken, subscribeForegroundMessages } from "@/firebase/messaging";
 import type { DriverGig, DriverNotification, DriverOrder, VillageStop } from "@/types/driver";
 import { DriverActiveJourney } from "./DriverActiveJourney";
 import { DriverVillageOrders } from "./DriverVillageOrders";
 
-const DRIVER_NAV: NavItem[] = [
+export const DRIVER_NAV: NavItem[] = [
   { to: "/gigs", label: "Assigned Gigs", icon: <Truck size={18} />, end: true },
   { to: "/shifts", label: "Shifts", icon: <Clock size={18} /> },
   { to: "/custody", label: "Cash Custody", icon: <CurrencyInr size={18} /> },
   { to: "/earnings", label: "Earnings & Payouts", icon: <Bank size={18} /> },
+  { to: "/vehicle-profile", label: "Vehicle Profile", icon: <Truck size={18} /> },
 ];
 
 function normalizeDriverGig(raw: ApiGig | Record<string, any>): DriverGig {
@@ -109,11 +108,37 @@ function normalizeDriverOrder(raw: ApiOrder | Record<string, any>): DriverOrder 
   };
 }
 
+function DriverOfflineBanner() {
+  const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== "undefined" ? navigator.onLine : true);
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
+  if (isOnline) return null;
+  return (
+    <div
+      role="status"
+      className="flex items-center gap-2 rounded-xl border border-[#FCD9BD] bg-[#FFF6EE] px-4 py-2.5 text-xs font-semibold text-[#D85604]"
+    >
+      <WifiSlash size={16} className="shrink-0" />
+      <span>Offline mode: viewing cached driver data. Reconnect to submit updates, handovers, or payouts.</span>
+    </div>
+  );
+}
+
 export function DriverGigsPage() {
   const { user } = useSession();
   const { push } = useToast();
   const [gigs, setGigs] = useState<DriverGig[]>([]);
   const [orders, setOrders] = useState<DriverOrder[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<FormattedError | null>(null);
   const [notifications, setNotifications] = useState<DriverNotification[]>([]);
   const [showNotifications, setShowNotifications] = useState(false);
   const [openedGigId, setOpenedGigId] = useState<string | null>(null);
@@ -121,6 +146,8 @@ export function DriverGigsPage() {
   const [busyGigId, setBusyGigId] = useState<string | null>(null);
 
   useEffect(() => {
+    setLoading(true);
+    setLoadError(null);
     void Promise.all([
       fetchCollectionWithFallback<ApiGig>(Col.Gigs, [], async () => (await rustApi.listGigs()).gigs || [], 50),
       fetchCollectionWithFallback<ApiOrder>(Col.Orders, [], async () => (await rustApi.listOrders()).orders || [], 100),
@@ -129,36 +156,79 @@ export function DriverGigsPage() {
         setGigs(gigsRows.map(normalizeDriverGig));
         setOrders(ordersRows.map(normalizeDriverOrder));
       })
-      .catch(() => {});
+      .catch((err) => {
+        setLoadError(formatAppError(err, "Load assigned gigs"));
+      })
+      .finally(() => {
+        setLoading(false);
+      });
   }, []);
 
-  // Register Web Push & subscribe to live Firestore Notifications for this driver
+  // Register Web Push & load driver notifications via /v1/notifications (avoids unfiltered Firestore dispute-rule denial)
   useEffect(() => {
     if (!user) return;
     void registerWebPushToken();
+    let cancelled = false;
     let unsubFg: (() => void) | undefined;
+
+    const loadDriverNotifications = () => {
+      void rustApi
+        .listMyNotifications()
+        .then((res) => {
+          if (cancelled) return;
+          const rows = (res.notifications || [])
+            .filter((raw) => {
+              const r = raw as Record<string, any>;
+              const cat = String(r.category || "").toLowerCase();
+              const src = String(r.sourceType || "").toLowerCase();
+              return (
+                Boolean(r.id || r.notificationId) &&
+                cat !== "delivery_disputed" &&
+                cat !== "dispute" &&
+                cat !== "delivery_dispute" &&
+                src !== "merchant.delivery_dispute"
+              );
+            })
+            .map((raw): DriverNotification => {
+              const r = raw as Record<string, any>;
+              const rawCat = String(r.category || "gig_updated");
+              const category: DriverNotification["category"] =
+                rawCat === "gig_assigned" ||
+                rawCat === "gig_updated" ||
+                rawCat === "gig_suspended" ||
+                rawCat === "gig_reassigned"
+                  ? rawCat
+                  : "gig_updated";
+              return {
+                id: String(r.id || r.notificationId || ""),
+                recipientUid: String(r.recipientUid || r.recipientId || user.uid),
+                category,
+                title: String(r.title || r.titleEn || "Update"),
+                body: String(r.body || r.bodyEn || r.message || ""),
+                read: Boolean(r.read || r.viewedAt),
+                createdAt: String(r.createdAt || ""),
+                gigId: r.gigId ? String(r.gigId) : undefined,
+                submissionId: r.submissionId ? String(r.submissionId) : undefined,
+              };
+            });
+          rows.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+          setNotifications(rows);
+        })
+        .catch(() => {});
+    };
+
+    loadDriverNotifications();
     void subscribeForegroundMessages((msg) => {
-      const cat = String(msg.data?.category || "");
-      if (cat === "delivery_disputed") return;
+      const cat = String(msg.data?.category || "").toLowerCase();
+      if (cat === "delivery_disputed" || cat === "dispute" || cat === "delivery_dispute") return;
       push(msg.notification?.title ? `${msg.notification.title}: ${msg.notification.body || ""}` : "New gig update received", "info");
+      loadDriverNotifications();
     }).then((fn) => {
       unsubFg = fn;
     });
 
-    const q = query(collection(getDb(), "Notifications"), where("recipientUid", "==", user.uid));
-    const unsubSnap = onSnapshot(
-      q,
-      (snap) => {
-        const rows = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Record<string, any>) }) as DriverNotification & { category?: string })
-          .filter((n) => String(n.category || "") !== "delivery_disputed");
-        rows.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
-        setNotifications(rows);
-      },
-      () => {},
-    );
     return () => {
-      unsubSnap();
+      cancelled = true;
       unsubFg?.();
     };
   }, [user, push]);
@@ -304,6 +374,15 @@ export function DriverGigsPage() {
 
   return (
     <WorkspaceLayout title="Assigned Vehicle Gigs" roleLabel="Fleet Driver" navItems={DRIVER_NAV}>
+      <DriverOfflineBanner />
+      {loadError && (
+        <ErrorBanner
+          title={loadError.title}
+          code={loadError.code}
+          message={loadError.message}
+          onDismiss={() => setLoadError(null)}
+        />
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="text-xs text-[#526058]">
           Acknowledge assigned gigs, open route manifests, and start village-by-village navigation.
@@ -410,7 +489,16 @@ export function DriverGigsPage() {
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {gigs.map((g) => {
+        {loading ? (
+          <Card className="p-6 text-sm text-[#526058] md:col-span-2">
+            Loading assigned gigs…
+          </Card>
+        ) : gigs.length === 0 ? (
+          <Card className="p-6 text-sm text-[#526058] md:col-span-2">
+            No gigs assigned yet. Check back soon or contact your supplier dispatcher.
+          </Card>
+        ) : (
+          gigs.map((g) => {
           const gigOrders = orders.filter((o) => o.gigId === g.id);
           return (
             <Card key={g.id} className="space-y-3">
@@ -473,7 +561,8 @@ export function DriverGigsPage() {
               </div>
             </Card>
           );
-        })}
+        })
+        )}
       </div>
     </WorkspaceLayout>
   );
@@ -499,6 +588,7 @@ export function DriverCustodyPage() {
   const [bannerError, setBannerError] = useState<FormattedError | null>(null);
 
   const loadAll = useCallback(async () => {
+    if (!driverId) return;
     try {
       const [sumRes, custRes] = await Promise.all([
         rustApi.getDriverCashSummary(driverId),
@@ -507,8 +597,8 @@ export function DriverCustodyPage() {
       setSummary(sumRes);
       setHandovers(custRes.handovers || []);
       if (sumRes.activeBalance > 0) setTurnInAmt(String(sumRes.activeBalance));
-    } catch {
-      // safe fallback
+    } catch (err) {
+      setBannerError(formatAppError(err, "Load cash custody"));
     }
   }, [driverId]);
 
@@ -553,6 +643,7 @@ export function DriverCustodyPage() {
 
   return (
     <WorkspaceLayout title="Field Cash Custody & Turn-In" roleLabel="Fleet Driver" navItems={DRIVER_NAV}>
+      <DriverOfflineBanner />
       {bannerError && (
         <ErrorBanner
           title={bannerError.title}
@@ -636,10 +727,11 @@ export function DriverEarningsPage() {
   const [benType, setBenType] = useState<"bank" | "upi">("bank");
   const [acctOrVpa, setAcctOrVpa] = useState("");
   const [ifsc, setIfsc] = useState("HDFC0001204");
-  const [payoutAmt, setPayoutAmt] = useState("4850");
+  const [payoutAmt, setPayoutAmt] = useState("");
   const [bannerError, setBannerError] = useState<FormattedError | null>(null);
 
   const loadAll = useCallback(async () => {
+    if (!driverId) return;
     try {
       const [bRes, pRes] = await Promise.all([
         rustApi.listBeneficiaries(driverId),
@@ -647,8 +739,8 @@ export function DriverEarningsPage() {
       ]);
       setBeneficiaries(bRes.beneficiaries || []);
       setRequests(pRes.requests || []);
-    } catch {
-      // fallback
+    } catch (err) {
+      setBannerError(formatAppError(err, "Load earnings & payouts"));
     }
   }, [driverId]);
 
@@ -678,10 +770,18 @@ export function DriverEarningsPage() {
   async function handleRequestPayout(e: FormEvent) {
     e.preventDefault();
     setBannerError(null);
+    const trimmed = payoutAmt.trim();
+    const parsedAmount = Number(trimmed);
+    if (!trimmed || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      const msg = "Enter a valid positive withdrawal amount.";
+      setBannerError({ title: "Invalid Amount", code: "INVALID_ARGUMENT", message: msg });
+      push(msg, "error");
+      return;
+    }
     try {
       await rustApi.requestPayout({
         driverId,
-        amount: Number(payoutAmt) || 4850,
+        amount: parsedAmount,
       });
       await loadAll();
       push("Payout withdrawal queued for Supplier IMPS disbursement (UC-12)!", "success");
@@ -694,6 +794,7 @@ export function DriverEarningsPage() {
 
   return (
     <WorkspaceLayout title="Trip Earnings, Beneficiaries & Payouts" roleLabel="Fleet Driver" navItems={DRIVER_NAV}>
+      <DriverOfflineBanner />
       {bannerError && (
         <ErrorBanner
           title={bannerError.title}
@@ -755,7 +856,16 @@ export function DriverEarningsPage() {
           </p>
           <form onSubmit={handleRequestPayout} className="flex items-end gap-3">
             <div className="flex-1">
-              <Input label="Withdrawal amount (₹)" type="number" value={payoutAmt} onChange={(e) => setPayoutAmt(e.target.value)} />
+              <Input
+                label="Withdrawal amount (₹)"
+                type="number"
+                min="1"
+                step="0.01"
+                placeholder="Enter amount"
+                required
+                value={payoutAmt}
+                onChange={(e) => setPayoutAmt(e.target.value)}
+              />
             </div>
             <Button type="submit">Request Payout</Button>
           </form>

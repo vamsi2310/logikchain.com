@@ -301,6 +301,70 @@ async fn handle_create_beneficiary(
     Ok((StatusCode::CREATED, Json(json!({ "success": true, "beneficiary": ben_doc }))))
 }
 
+async fn handle_list_payout_requests(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let caller_role = headers.get("x-user-role").and_then(|h| h.to_str().ok()).unwrap_or("").trim();
+    let caller_uid = headers.get("x-user-uid").and_then(|h| h.to_str().ok()).unwrap_or("").trim();
+    let caller_supplier_id = headers
+        .get("x-supplier-id")
+        .or_else(|| headers.get("x-supplier-context"))
+        .and_then(|h| h.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if !matches!(caller_role, "support" | "supplier" | "vehicle") {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "code": "PERMISSION_DENIED", "message": "Only support, supplier, or vehicle callers can list payout requests." } })),
+        ));
+    }
+    let conn = state.pool.get().map_err(|e| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } })))
+    })?;
+    let mut stmt = conn
+        .prepare("SELECT payout_id, supplier_id, requester_uid, beneficiary_id, amount_inr, status, first_approver_uid, utr, created_at FROM payout_requests ORDER BY created_at DESC LIMIT 200")
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))))?;
+    let requests: Vec<serde_json::Value> = stmt
+        .query_map([], |r| {
+            let pid: String = r.get(0)?;
+            Ok(json!({
+                "id": pid,
+                "payoutId": pid,
+                "supplierId": r.get::<_, String>(1)?,
+                "requesterUid": r.get::<_, String>(2)?,
+                "beneficiaryId": r.get::<_, String>(3)?,
+                "amountInr": r.get::<_, f64>(4)?,
+                "amount": r.get::<_, f64>(4)?,
+                "status": r.get::<_, String>(5)?,
+                "firstApproverUid": r.get::<_, Option<String>>(6)?,
+                "utr": r.get::<_, Option<String>>(7)?,
+                "createdAt": r.get::<_, String>(8)?,
+            }))
+        })
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))))?
+        .flatten()
+        .filter(|req| match caller_role {
+            "support" => true,
+            "supplier" => {
+                let sup = req.get("supplierId").and_then(|v| v.as_str());
+                if let Some(cs) = caller_supplier_id {
+                    sup == Some(cs)
+                } else {
+                    !caller_uid.is_empty() && sup == Some(caller_uid)
+                }
+            }
+            "vehicle" => {
+                !caller_uid.is_empty()
+                    && (req.get("requesterUid").and_then(|v| v.as_str()) == Some(caller_uid)
+                        || req.get("supplierId").and_then(|v| v.as_str()) == Some(caller_uid))
+            }
+            _ => false,
+        })
+        .collect();
+    Ok((StatusCode::OK, Json(json!({ "success": true, "requests": requests, "payoutRequests": requests }))))
+}
+
 async fn handle_create_payout_request(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -766,7 +830,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/payouts/batch", post(handle_batch_payout))
         .route("/v1/beneficiaries", get(handle_list_beneficiaries).post(handle_create_beneficiary))
         .route("/v1/beneficiaries/:id/verify", post(handle_verify_beneficiary))
-        .route("/v1/payout-requests", post(handle_create_payout_request))
+        .route("/v1/payout-requests", get(handle_list_payout_requests).post(handle_create_payout_request))
         .route("/v1/payouts/:id/review", post(handle_review_payout))
         .route("/v1/support/financial-queue", get(handle_support_financial_queue))
         .route("/payouts/batch", post(handle_batch_payout))

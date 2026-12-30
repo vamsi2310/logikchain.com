@@ -82,12 +82,75 @@ struct OrderRecord {
     merchant_id: Option<String>,
     supplier_id: Option<String>,
     gig_id: Option<String>,
+    #[serde(skip_serializing)]
+    driver_uid: Option<String>,
+    #[serde(skip_serializing)]
+    handover_otp: Option<String>,
     status: String,
     payment_type: String,
     total_amount: f64,
     items: serde_json::Value,
     delivery_address: serde_json::Value,
     captured_at: String,
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn order_visible_to_caller(
+    rec: &OrderRecord,
+    caller_role: &str,
+    caller_uid: &str,
+    caller_supplier_id: Option<&str>,
+) -> bool {
+    match caller_role.to_ascii_lowercase().as_str() {
+        "support" => true,
+        "buyer" => !caller_uid.is_empty() && rec.buyer_id == caller_uid,
+        "merchant" => !caller_uid.is_empty() && rec.merchant_id.as_deref() == Some(caller_uid),
+        "supplier" => {
+            if let Some(sup_id) = caller_supplier_id {
+                if rec.supplier_id.as_deref() == Some(sup_id) {
+                    return true;
+                }
+            }
+            !caller_uid.is_empty() && rec.supplier_id.as_deref() == Some(caller_uid)
+        }
+        "vehicle" => !caller_uid.is_empty() && rec.driver_uid.as_deref() == Some(caller_uid),
+        _ => false,
+    }
+}
+
+fn sanitize_order_for_role(mut rec: OrderRecord, caller_role: &str) -> serde_json::Value {
+    let is_driver = caller_role.eq_ignore_ascii_case("vehicle");
+    if is_driver && rec.status.eq_ignore_ascii_case("disputed") {
+        rec.status = "submitted".to_string();
+    }
+    let mut val = json!(rec);
+    if is_driver {
+        if let Some(obj) = val.as_object_mut() {
+            for k in [
+                "disputeReason",
+                "dispute_reason",
+                "disputedAt",
+                "disputed_at",
+                "disputedByUid",
+                "disputed_by_uid",
+            ] {
+                obj.remove(k);
+            }
+        }
+    }
+    val
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -190,6 +253,7 @@ async fn main() -> anyhow::Result<()> {
                 payment_status TEXT NOT NULL DEFAULT 'pending',
                 status TEXT NOT NULL DEFAULT 'placed',
                 returned_qty_json TEXT NOT NULL DEFAULT '{}',
+                wholesale_order_cutoff_at TEXT,
                 idempotency_key TEXT UNIQUE,
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 updated_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -218,6 +282,7 @@ async fn main() -> anyhow::Result<()> {
             "ALTER TABLE merchant_delivery_submissions ADD COLUMN collection_status TEXT NOT NULL DEFAULT 'not_applicable'",
             "ALTER TABLE merchant_delivery_submissions ADD COLUMN collected_amount REAL NOT NULL DEFAULT 0",
             "ALTER TABLE merchant_delivery_submissions ADD COLUMN collection_note TEXT",
+            "ALTER TABLE merchant_wholesale_orders ADD COLUMN wholesale_order_cutoff_at TEXT",
         ] {
             let _ = conn.execute(alter, []);
         }
@@ -427,13 +492,72 @@ async fn create_order(
         }
     }
 
+    if !payload.total_amount.is_finite() || payload.total_amount < 0.0 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "totalAmount must be a finite non-negative number." } })),
+        );
+    }
+    let items_arr = match payload.items.as_array() {
+        Some(arr) if !arr.is_empty() => arr,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "items must be a non-empty array." } })),
+            );
+        }
+    };
+    let mut computed_total = 0.0f64;
+    let mut all_items_priced = true;
+    for item in items_arr {
+        let qty = item
+            .get("qty")
+            .or_else(|| item.get("quantity"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        if !qty.is_finite() || qty <= 0.0 {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Each order item must have a positive finite quantity." } })),
+            );
+        }
+        let price_opt = item
+            .get("unitPrice")
+            .or_else(|| item.get("unitPriceInr"))
+            .or_else(|| item.get("retailInr"))
+            .or_else(|| item.get("priceInr"))
+            .or_else(|| item.get("price"))
+            .and_then(|v| v.as_f64());
+        if let Some(p) = price_opt {
+            if !p.is_finite() || p < 0.0 {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Item unit price must be a finite non-negative number." } })),
+                );
+            }
+            computed_total += qty * p;
+        } else {
+            all_items_priced = false;
+        }
+    }
+    let authoritative_total = if all_items_priced && computed_total > 0.0 {
+        computed_total
+    } else if payload.total_amount > 0.0 {
+        payload.total_amount
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Order total must be greater than 0." } })),
+        );
+    };
+
     let order_id = format!("ord_{}", Uuid::new_v4().simple());
     let now = Utc::now();
     let now_str = now.to_rfc3339();
     let status = "placed".to_string();
     let otp_num = (Uuid::new_v4().as_u128() % 900_000) + 100_000;
     let handover_otp = format!("{:06}", otp_num);
-    let payment_status = if payload.payment_type == "online" { "paid" } else { "unpaid" };
+    let payment_status = if payload.payment_type == "online" { "pending_payment" } else { "unpaid" };
     let buyer_id = if caller_role == "buyer" && !caller_uid.is_empty() {
         caller_uid.to_string()
     } else {
@@ -455,7 +579,7 @@ async fn create_order(
         "paymentType": payload.payment_type,
         "paymentStatus": payment_status,
         "handoverOtp": handover_otp,
-        "totalAmount": payload.total_amount,
+        "totalAmount": authoritative_total,
         "items": payload.items,
         "deliveryAddress": delivery_address,
         "capturedAt": now_str,
@@ -502,7 +626,7 @@ async fn create_order(
                 payload.payment_type,
                 payment_status,
                 handover_otp,
-                payload.total_amount,
+                authoritative_total,
                 payload.items.to_string(),
                 delivery_address.to_string(),
                 payload.credit_hold_id,
@@ -576,8 +700,14 @@ async fn get_order(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let caller_role = headers.get("x-user-role").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let caller_uid = headers.get("x-user-uid").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let caller_role = headers.get("x-user-role").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+    let caller_uid = headers.get("x-user-uid").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+    let caller_supplier_id = headers
+        .get("x-supplier-id")
+        .or_else(|| headers.get("x-supplier-context"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let conn = match state.pool.get() {
         Ok(c) => c,
         Err(e) => {
@@ -589,7 +719,7 @@ async fn get_order(
     };
 
     let mut stmt = match conn.prepare(
-        "SELECT order_id, buyer_id, merchant_id, supplier_id, gig_id, status, payment_type, total_amount, items, delivery_address, captured_at
+        "SELECT order_id, buyer_id, merchant_id, supplier_id, gig_id, driver_uid, handover_otp, status, payment_type, total_amount, items, delivery_address, captured_at
          FROM orders WHERE order_id = ?1",
     ) {
         Ok(s) => s,
@@ -602,32 +732,45 @@ async fn get_order(
     };
 
     let order = stmt.query_row([id], |row| {
-        let items_str: String = row.get(8)?;
-        let addr_str: String = row.get(9)?;
+        let items_str: String = row.get(10)?;
+        let addr_str: String = row.get(11)?;
         Ok(OrderRecord {
             order_id: row.get(0)?,
             buyer_id: row.get(1)?,
             merchant_id: row.get(2)?,
             supplier_id: row.get(3)?,
             gig_id: row.get(4)?,
-            status: row.get(5)?,
-            payment_type: row.get(6)?,
-            total_amount: row.get(7)?,
+            driver_uid: row.get(5)?,
+            handover_otp: row.get(6)?,
+            status: row.get(7)?,
+            payment_type: row.get(8)?,
+            total_amount: row.get(9)?,
             items: serde_json::from_str(&items_str).unwrap_or(json!([])),
             delivery_address: serde_json::from_str(&addr_str).unwrap_or(json!({})),
-            captured_at: row.get(10)?,
+            captured_at: row.get(12)?,
         })
     });
 
     match order {
         Ok(rec) => {
-            if caller_role == "buyer" && !caller_uid.is_empty() && rec.buyer_id != caller_uid {
+            if !order_visible_to_caller(&rec, caller_role, caller_uid, caller_supplier_id) {
                 return (
                     StatusCode::FORBIDDEN,
                     Json(json!({ "error": { "code": "PERMISSION_DENIED", "message": "Access denied." } })),
                 );
             }
-            (StatusCode::OK, Json(json!(rec)))
+            let expose_otp = caller_role.eq_ignore_ascii_case("buyer")
+                && !caller_uid.is_empty()
+                && rec.buyer_id == caller_uid;
+            let otp_val = if expose_otp { rec.handover_otp.clone() } else { None };
+            let mut body = sanitize_order_for_role(rec, caller_role);
+            if let Some(otp) = otp_val {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert("handoverOtp".to_string(), json!(otp));
+                    obj.insert("handover_otp".to_string(), json!(otp));
+                }
+            }
+            (StatusCode::OK, Json(body))
         }
         Err(rusqlite::Error::QueryReturnedNoRows) => (
             StatusCode::NOT_FOUND,
@@ -755,8 +898,23 @@ async fn list_orders(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let caller_role = headers.get("x-user-role").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let caller_uid = headers.get("x-user-uid").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let caller_role = headers.get("x-user-role").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+    let caller_uid = headers.get("x-user-uid").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+    let caller_supplier_id = headers
+        .get("x-supplier-id")
+        .or_else(|| headers.get("x-supplier-context"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if !matches!(
+        caller_role.to_ascii_lowercase().as_str(),
+        "support" | "buyer" | "merchant" | "supplier" | "vehicle"
+    ) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "code": "PERMISSION_DENIED", "message": "Valid caller role required." } })),
+        );
+    }
     let conn = match state.pool.get() {
         Ok(c) => c,
         Err(e) => {
@@ -768,8 +926,8 @@ async fn list_orders(
     };
 
     let mut stmt = match conn.prepare(
-        "SELECT order_id, buyer_id, merchant_id, supplier_id, gig_id, status, payment_type, total_amount, items, delivery_address, captured_at
-         FROM orders ORDER BY captured_at DESC LIMIT 50",
+        "SELECT order_id, buyer_id, merchant_id, supplier_id, gig_id, driver_uid, status, payment_type, total_amount, items, delivery_address, captured_at
+         FROM orders ORDER BY captured_at DESC LIMIT 200",
     ) {
         Ok(s) => s,
         Err(e) => {
@@ -781,30 +939,35 @@ async fn list_orders(
     };
 
     let rows = stmt.query_map([], |row| {
-        let items_str: String = row.get(8)?;
-        let addr_str: String = row.get(9)?;
+        let items_str: String = row.get(9)?;
+        let addr_str: String = row.get(10)?;
         Ok(OrderRecord {
             order_id: row.get(0)?,
             buyer_id: row.get(1)?,
             merchant_id: row.get(2)?,
             supplier_id: row.get(3)?,
             gig_id: row.get(4)?,
-            status: row.get(5)?,
-            payment_type: row.get(6)?,
-            total_amount: row.get(7)?,
+            driver_uid: row.get(5)?,
+            handover_otp: None,
+            status: row.get(6)?,
+            payment_type: row.get(7)?,
+            total_amount: row.get(8)?,
             items: serde_json::from_str(&items_str).unwrap_or(json!([])),
             delivery_address: serde_json::from_str(&addr_str).unwrap_or(json!({})),
-            captured_at: row.get(10)?,
+            captured_at: row.get(11)?,
         })
     });
 
     let mut list = Vec::new();
     if let Ok(r_iter) = rows {
         for item in r_iter.flatten() {
-            if caller_role == "buyer" && !caller_uid.is_empty() && item.buyer_id != caller_uid {
+            if !order_visible_to_caller(&item, caller_role, caller_uid, caller_supplier_id) {
                 continue;
             }
-            list.push(item);
+            list.push(sanitize_order_for_role(item, caller_role));
+            if list.len() >= 50 {
+                break;
+            }
         }
     }
 
@@ -839,6 +1002,11 @@ fn upsert_order_from_firestore(
         .get("gigId")
         .or_else(|| data.get("gig_id"))
         .and_then(|v| v.as_str());
+    let driver_uid = data
+        .get("driverUid")
+        .or_else(|| data.get("driver_uid"))
+        .or_else(|| data.get("driverId"))
+        .and_then(|v| v.as_str());
     let status = data
         .get("status")
         .and_then(|v| v.as_str())
@@ -852,7 +1020,7 @@ fn upsert_order_from_firestore(
         .get("paymentStatus")
         .or_else(|| data.get("payment_status"))
         .and_then(|v| v.as_str())
-        .unwrap_or(if payment_type == "online" { "paid" } else { "unpaid" });
+        .unwrap_or(if payment_type == "online" { "pending_payment" } else { "unpaid" });
     let handover_otp = data
         .get("handoverOtp")
         .or_else(|| data.get("handover_otp"))
@@ -886,15 +1054,16 @@ fn upsert_order_from_firestore(
 
     conn.execute(
         "INSERT INTO orders (
-            order_id, buyer_id, merchant_id, supplier_id, gig_id,
+            order_id, buyer_id, merchant_id, supplier_id, gig_id, driver_uid,
             status, payment_type, payment_status, handover_otp, fulfillment_mode,
             total_amount, items, delivery_address, captured_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT(order_id) DO UPDATE SET
             buyer_id = CASE WHEN excluded.buyer_id != '' THEN excluded.buyer_id ELSE orders.buyer_id END,
             merchant_id = COALESCE(excluded.merchant_id, orders.merchant_id),
             supplier_id = COALESCE(excluded.supplier_id, orders.supplier_id),
             gig_id = COALESCE(excluded.gig_id, orders.gig_id),
+            driver_uid = COALESCE(excluded.driver_uid, orders.driver_uid),
             status = excluded.status,
             payment_type = excluded.payment_type,
             payment_status = COALESCE(excluded.payment_status, orders.payment_status),
@@ -909,6 +1078,7 @@ fn upsert_order_from_firestore(
             merchant_id,
             supplier_id,
             gig_id,
+            driver_uid,
             status,
             payment_type,
             payment_status,
@@ -1116,7 +1286,10 @@ async fn list_gig_orders(
         let village_id = addr.get("villageId").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let merchant_name = addr.get("merchantName").and_then(|v| v.as_str()).unwrap_or("Merchant").to_string();
         let recipient_name = addr.get("recipientName").and_then(|v| v.as_str()).unwrap_or(&buyer_id).to_string();
-        let collection_amount = if payment_type.eq_ignore_ascii_case("cod") || payment_type.eq_ignore_ascii_case("cash") {
+        let collection_amount = if payment_type.eq_ignore_ascii_case("cod")
+            || payment_type.eq_ignore_ascii_case("cash")
+            || payment_type.eq_ignore_ascii_case("cash_on_pickup")
+        {
             total_amount
         } else {
             0.0
@@ -1200,7 +1373,7 @@ async fn create_delivery_submission(
     for oid in &order_ids {
         let amt: f64 = conn
             .query_row(
-                "SELECT CASE WHEN LOWER(payment_type) IN ('cod', 'cash') THEN total_amount ELSE 0 END FROM orders WHERE order_id = ?1",
+                "SELECT CASE WHEN LOWER(payment_type) IN ('cod', 'cash', 'cash_on_pickup') THEN total_amount ELSE 0 END FROM orders WHERE order_id = ?1",
                 rusqlite::params![oid],
                 |r| r.get(0),
             )
@@ -1493,8 +1666,11 @@ async fn create_merchant_wholesale_order(
     let mut total_amount = 0.0f64;
     let mut normalized_items = Vec::new();
     for it in items_arr {
-        let qty = it.get("quantity").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let unit_price = it.get("unitPrice").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let qty = it.get("quantity").or_else(|| it.get("qty")).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let unit_price = it.get("unitPrice").or_else(|| it.get("unitPriceInr")).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if !qty.is_finite() || qty <= 0.0 || !unit_price.is_finite() || unit_price <= 0.0 {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Each wholesale item requires positive finite quantity and unitPrice." } })));
+        }
         let line_total = qty * unit_price;
         total_amount += line_total;
         normalized_items.push(json!({
@@ -1507,10 +1683,11 @@ async fn create_merchant_wholesale_order(
         }));
     }
     let payment_status = match payment_method {
-        "online" => "paid",
+        "online" => "pending_payment",
         "credit" => "credit_debited",
         _ => "pending",
     };
+    let cutoff_str_opt = payload.get("wholesaleOrderCutoffAt").and_then(|v| v.as_str()).map(str::to_owned);
     let supplier_id = payload.get("supplierId").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let order_id = format!("mwo_{}", Uuid::new_v4().simple());
     let now = Utc::now().to_rfc3339();
@@ -1520,8 +1697,8 @@ async fn create_merchant_wholesale_order(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))),
     };
     if let Err(e) = conn.execute(
-        "INSERT INTO merchant_wholesale_orders (id, gig_id, pamphlet_id, supplier_id, merchant_id, village_id, items_json, total_amount, payment_method, payment_status, status, idempotency_key, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'placed', ?11, ?12, ?12)",
+        "INSERT INTO merchant_wholesale_orders (id, gig_id, pamphlet_id, supplier_id, merchant_id, village_id, items_json, total_amount, payment_method, payment_status, status, wholesale_order_cutoff_at, idempotency_key, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'placed', ?11, ?12, ?13, ?13)",
         rusqlite::params![
             order_id,
             gig_id,
@@ -1533,6 +1710,7 @@ async fn create_merchant_wholesale_order(
             total_amount,
             payment_method,
             payment_status,
+            cutoff_str_opt,
             idem,
             now
         ],
@@ -1589,23 +1767,36 @@ async fn edit_merchant_wholesale_order(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))),
     };
     let row = conn.query_row(
-        "SELECT status, supplier_id, gig_id, items_json FROM merchant_wholesale_orders WHERE id = ?1",
+        "SELECT status, supplier_id, gig_id, items_json, wholesale_order_cutoff_at FROM merchant_wholesale_orders WHERE id = ?1",
         rusqlite::params![merchant_order_id],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?)),
     );
-    let (cur_status, supplier_id, gig_id, prev_items_json) = match row {
+    let (cur_status, supplier_id, gig_id, prev_items_json, stored_cutoff) = match row {
         Ok(v) => v,
         Err(_) => return (StatusCode::NOT_FOUND, Json(json!({ "error": { "code": "NOT_FOUND", "message": "Wholesale order not found." } }))),
     };
     if cur_status == "delivered" {
         return (StatusCode::CONFLICT, Json(json!({ "error": { "code": "ORDER_ALREADY_DELIVERED", "message": "Delivered wholesale orders cannot be edited." } })));
     }
+    if let Some(cutoff_str) = stored_cutoff.as_deref().or_else(|| payload.get("wholesaleOrderCutoffAt").and_then(|v| v.as_str())) {
+        if let Ok(cutoff_dt) = chrono::DateTime::parse_from_rfc3339(cutoff_str) {
+            if Utc::now() > cutoff_dt.with_timezone(&Utc) {
+                return (StatusCode::CONFLICT, Json(json!({ "error": { "code": "ORDER_CUTOFF_PASSED", "message": "Wholesale order cutoff time has passed for this gig." } })));
+            }
+        }
+    }
     let items_arr = payload.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    if items_arr.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "At least one item is required." } })));
+    }
     let mut total_amount = 0.0f64;
     let mut normalized_items = Vec::new();
     for it in &items_arr {
-        let qty = it.get("quantity").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let unit_price = it.get("unitPrice").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let qty = it.get("quantity").or_else(|| it.get("qty")).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let unit_price = it.get("unitPrice").or_else(|| it.get("unitPriceInr")).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if !qty.is_finite() || qty <= 0.0 || !unit_price.is_finite() || unit_price <= 0.0 {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Each wholesale item requires positive finite quantity and unitPrice." } })));
+        }
         let line_total = qty * unit_price;
         total_amount += line_total;
         normalized_items.push(json!({
@@ -1690,10 +1881,10 @@ async fn list_merchant_retail_orders(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))),
     };
     let mut stmt = match conn.prepare(
-        "SELECT id, buyer_id, merchant_id, supplier_id, gig_id, items_json, total_amount, payment_type, status, created_at
+        "SELECT order_id, buyer_id, merchant_id, supplier_id, gig_id, items, total_amount, payment_type, status, captured_at
          FROM orders
          WHERE (?1 = '' OR merchant_id = ?1)
-         ORDER BY created_at DESC LIMIT 100",
+         ORDER BY captured_at DESC LIMIT 100",
     ) {
         Ok(s) => s,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))),
@@ -1759,7 +1950,7 @@ async fn complete_retail_order_pickup(
 ) -> impl IntoResponse {
     let caller_uid = headers.get("x-user-uid").and_then(|h| h.to_str().ok()).unwrap_or("").trim().to_string();
     let otp = payload.get("otp").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
-    if otp.len() < 4 {
+    if otp.is_empty() {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "INVALID_PICKUP_OTP", "message": "Valid buyer order OTP is required before completing pickup." } })));
     }
     let conn = match state.pool.get() {
@@ -1767,19 +1958,34 @@ async fn complete_retail_order_pickup(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))),
     };
     let row = conn.query_row(
-        "SELECT status, payment_type, supplier_id FROM orders WHERE id = ?1",
+        "SELECT status, payment_type, supplier_id, handover_otp FROM orders WHERE order_id = ?1",
         rusqlite::params![order_id],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)),
     );
-    let (cur_status, payment_type, supplier_id) = match row {
+    let (cur_status, payment_type, supplier_id, stored_otp) = match row {
         Ok(v) => v,
         Err(_) => return (StatusCode::NOT_FOUND, Json(json!({ "error": { "code": "NOT_FOUND", "message": "Retail order not found." } }))),
     };
+    let expected_otp = match stored_otp.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => v,
+        None => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": { "code": "INVALID_PICKUP_OTP", "message": "Pickup OTP is not configured for this order." } })),
+            );
+        }
+    };
+    if !constant_time_eq(otp, expected_otp) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "code": "INVALID_PICKUP_OTP", "message": "Provided buyer pickup OTP does not match." } })),
+        );
+    }
     if payment_type != "online" && payment_type != "cash_collected" && cur_status != "paid" {
         return (StatusCode::CONFLICT, Json(json!({ "error": { "code": "PAYMENT_UNPAID", "message": "Collect cash for unpaid retail order before completing pickup." } })));
     }
     let now = Utc::now().to_rfc3339();
-    let _ = conn.execute("UPDATE orders SET status = 'completed', updated_at = ?1 WHERE id = ?2", rusqlite::params![now, order_id]);
+    let _ = conn.execute("UPDATE orders SET status = 'completed', updated_at = ?1 WHERE order_id = ?2", rusqlite::params![now, order_id]);
     let _ = enqueue_outbox(
         &conn,
         "orders-service",
@@ -1840,11 +2046,11 @@ async fn pay_online_order(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))),
     };
     let row = conn.query_row(
-        "SELECT buyer_id, status, payment_status, merchant_id, supplier_id FROM orders WHERE order_id = ?1",
+        "SELECT buyer_id, status, payment_status, payment_intent_id, merchant_id, supplier_id FROM orders WHERE order_id = ?1",
         rusqlite::params![order_id],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, Option<String>>(4)?)),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?)),
     );
-    let (buyer_id, status, payment_status, merchant_id, supplier_id) = match row {
+    let (buyer_id, status, payment_status, stored_intent_id, merchant_id, supplier_id) = match row {
         Ok(v) => v,
         Err(_) => return (StatusCode::NOT_FOUND, Json(json!({ "error": { "code": "NOT_FOUND", "message": "Order not found." } }))),
     };
@@ -1857,10 +2063,32 @@ async fn pay_online_order(
     if payment_status == "paid" {
         return (StatusCode::OK, Json(json!({ "success": true, "orderId": order_id, "paymentMode": "online", "paymentStatus": "paid", "idempotentReplay": true })));
     }
+    if let Some(ps) = payload.get("paymentStatus").and_then(|v| v.as_str()) {
+        if matches!(ps.to_ascii_lowercase().as_str(), "failed" | "pending" | "unpaid" | "pending_payment") {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "PAYMENT_NOT_CAPTURED", "message": "Payment must be captured before marking order paid." } })));
+        }
+    }
+    let payment_ref = payload
+        .get("paymentIntentId")
+        .or_else(|| payload.get("paymentReference"))
+        .or_else(|| payload.get("upiRef"))
+        .or_else(|| payload.get("transactionId"))
+        .or_else(|| payload.get("razorpayPaymentId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or(stored_intent_id.filter(|s| !s.trim().is_empty()));
+    let Some(verified_ref) = payment_ref else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": { "code": "PAYMENT_VERIFICATION_REQUIRED", "message": "A verified payment reference (paymentIntentId/upiRef/transactionId) is required before marking order paid." } })),
+        );
+    };
     let now = Utc::now().to_rfc3339();
     let _ = conn.execute(
-        "UPDATE orders SET payment_type = 'online', payment_status = 'paid', updated_at = ?1 WHERE order_id = ?2",
-        rusqlite::params![now, order_id],
+        "UPDATE orders SET payment_type = 'online', payment_status = 'paid', payment_intent_id = ?1, updated_at = ?2 WHERE order_id = ?3",
+        rusqlite::params![verified_ref, now, order_id],
     );
     let audit_id = format!("aud_{}", Uuid::new_v4().simple());
     let _ = enqueue_outbox(
@@ -1955,7 +2183,7 @@ async fn cancel_order(
     if status.to_lowercase() == "cancelled" {
         return (StatusCode::OK, Json(json!({ "success": true, "orderId": order_id, "status": "cancelled", "idempotentReplay": true })));
     }
-    let effective_gig_status = payload.get("gigStatus").and_then(|v| v.as_str()).unwrap_or(&gig_status).to_lowercase();
+    let effective_gig_status = gig_status.to_lowercase();
     let is_post_dispatch = matches!(effective_gig_status.as_str(), "running" | "in_transit")
         || status.to_lowercase() == "ready_for_pickup"
         || status.to_lowercase() == "in_transit";
@@ -2081,7 +2309,11 @@ async fn submit_order_return(
     if reason.is_empty() {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "INVALID_ARGUMENT", "message": "Return reason is required." } })));
     }
-    let requested_amount = payload.get("requestedAmount").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let requested_amount = payload
+        .get("requestedAmount")
+        .or_else(|| payload.get("refundAmount"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
     let line_items = payload.get("lineItems").cloned().unwrap_or_else(|| json!([]));
     let return_id = format!("ret_{}", Uuid::new_v4().simple());
     let now_str = now.to_rfc3339();

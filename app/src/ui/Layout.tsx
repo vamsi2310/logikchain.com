@@ -20,7 +20,6 @@ import { useToast } from "@/state/toast";
 import { useI18n, LOCALES, type Locale } from "@/state/locale";
 import { subscribePwa, type PwaUpdate } from "@/pwa";
 import { queryDocuments } from "@/data/firestore";
-import { Col } from "@/data/collections";
 import { rustApi } from "@/api/microservices";
 import type { UserRole } from "@/types/domain";
 import { ROLE_THEMES } from "@/ui/roleTheme";
@@ -33,15 +32,27 @@ export interface NavItem {
   end?: boolean;
 }
 
-export function BrandMark({ to = "/" }: { to?: string }) {
+export function BrandMark({
+  to = "/",
+  compactOnMobile = false,
+}: {
+  to?: string;
+  compactOnMobile?: boolean;
+}) {
   return (
-    <Link to={to} className="inline-flex items-center gap-2 text-[#10182C] no-underline shrink-0">
+    <Link
+      to={to}
+      aria-label="Logikchain"
+      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center sm:justify-start gap-2 text-[#10182C] no-underline shrink-0"
+    >
       <img
         src="/logo-mark.png"
         alt="Logikchain"
-        className="h-9 w-9 object-contain"
+        className="h-8 w-8 sm:h-9 sm:w-9 object-contain shrink-0"
       />
-      <span className="text-base font-extrabold tracking-tight">
+      <span
+        className={`${compactOnMobile ? "hidden sm:inline" : "inline"} text-base font-extrabold tracking-tight`}
+      >
         <span className="text-[#10182C]">LOGIK</span>
         <span className="text-[#007CB8]">CHAIN</span>
       </span>
@@ -107,7 +118,7 @@ function HelplineModal({ open, onClose }: { open: boolean; onClose: () => void }
             type="button"
             onClick={onClose}
             aria-label="Close help window"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-[10px] border border-[#E2E6E1] text-[#526058] hover:text-[#141A16]"
+            className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-[10px] border border-[#E2E6E1] text-[#526058] hover:text-[#141A16]"
           >
             <X size={18} />
           </button>
@@ -194,9 +205,9 @@ export function PublicLayout({
   return (
     <div className="min-h-[100dvh] flex flex-col bg-[#F5F9FC] text-[#10182C]">
       <PwaBanner />
-      <header className="sticky top-0 z-40 h-16 border-b border-[#E2E6E1] bg-white/95 backdrop-blur-sm">
-        <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
-          <BrandMark to="/" />
+      <header className="sticky top-0 z-40 border-b border-[#E2E6E1] bg-white/95 backdrop-blur-sm">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 sm:gap-3 px-2.5 sm:px-6">
+          <BrandMark to="/" compactOnMobile />
 
           <nav aria-label="Primary" className="hidden lg:flex items-center gap-1">
             {PUBLIC_NAV.map((item) => (
@@ -216,9 +227,9 @@ export function PublicLayout({
             ))}
           </nav>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0">
             {offline && (
-              <Badge tone="warning">
+              <Badge tone="warning" className="hidden sm:inline-flex">
                 <WifiSlash size={13} />
                 Offline
               </Badge>
@@ -227,16 +238,16 @@ export function PublicLayout({
               type="button"
               onClick={() => setHelpOpen(true)}
               aria-label={t("callHelper")}
-              className="hidden sm:inline-flex min-h-[42px] items-center gap-1.5 rounded-[10px] border border-[#CBD2C9] bg-white px-3 text-xs font-semibold text-[#141A16] hover:bg-[#F7F8F6]"
+              className="hidden sm:inline-flex min-h-[44px] items-center gap-1.5 rounded-[10px] border border-[#CBD2C9] bg-white px-3 text-xs font-semibold text-[#141A16] hover:bg-[#F7F8F6] whitespace-nowrap"
             >
               <PhoneCall size={15} className="text-[#007CB8]" />
-              <span>{t("callHelper")}</span>
+              <span className="hidden xl:inline">{t("callHelper")}</span>
             </button>
             <select
               aria-label={t("language")}
               value={locale}
               onChange={(e) => setLocale(e.target.value as Locale)}
-              className="min-h-[44px] rounded-[10px] border border-[#CBD2C9] bg-white px-2.5 text-xs font-semibold text-[#141A16]"
+              className="min-h-[44px] max-w-[92px] sm:max-w-none rounded-[10px] border border-[#CBD2C9] bg-white px-1.5 sm:px-2.5 text-xs font-semibold text-[#141A16]"
             >
               {LOCALES.map((l) => (
                 <option key={l.id} value={l.id}>
@@ -247,14 +258,14 @@ export function PublicLayout({
             {user && role ? (
               <Link
                 to={roleHome(role)}
-                className="inline-flex min-h-[44px] items-center justify-center rounded-[10px] bg-[#007CB8] px-4 text-sm font-semibold text-white whitespace-nowrap transition-colors hover:bg-[#006396] active:scale-[0.98]"
+                className="inline-flex min-h-[44px] max-w-[132px] sm:max-w-none items-center justify-center rounded-[10px] bg-[#007CB8] px-2.5 sm:px-4 text-xs sm:text-sm font-semibold text-white whitespace-nowrap truncate transition-colors hover:bg-[#006396] active:scale-[0.98]"
               >
                 Workspace
               </Link>
             ) : (
               <Link
                 to="/login"
-                className="inline-flex min-h-[44px] items-center justify-center rounded-[10px] bg-[#007CB8] px-4 text-sm font-semibold text-white whitespace-nowrap transition-colors hover:bg-[#006396] active:scale-[0.98]"
+                className="inline-flex min-h-[44px] max-w-[140px] sm:max-w-none items-center justify-center rounded-[10px] bg-[#007CB8] px-2.5 sm:px-4 text-xs sm:text-sm font-semibold text-white whitespace-nowrap truncate transition-colors hover:bg-[#006396] active:scale-[0.98]"
               >
                 {t("signIn")}
               </Link>
@@ -264,12 +275,18 @@ export function PublicLayout({
               onClick={() => setMobileOpen((v) => !v)}
               aria-label={mobileOpen ? "Close menu" : "Open menu"}
               aria-expanded={mobileOpen}
-              className="lg:hidden flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[10px] border border-[#E2E6E1] bg-white text-[#141A16]"
+              className="lg:hidden flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[10px] border border-[#E2E6E1] bg-white text-[#141A16]"
             >
               {mobileOpen ? <X size={20} /> : <List size={20} />}
             </button>
           </div>
         </div>
+        {offline && (
+          <div className="sm:hidden flex items-center justify-center gap-1.5 border-t border-[#FCD9BD] bg-[#FFF4EB] px-3 py-1 text-[11px] font-semibold text-[#B84602]">
+            <WifiSlash size={13} />
+            <span>Offline mode</span>
+          </div>
+        )}
 
         {mobileOpen && (
           <div className="lg:hidden border-b border-[#E2E6E1] bg-white px-4 py-3 space-y-1.5">
@@ -320,30 +337,30 @@ export function PublicLayout({
             </p>
           </div>
           <div>
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#526058] mb-3">For Users</h4>
-            <ul className="space-y-2 text-sm text-[#141A16]">
-              <li><Link to="/how-it-works" className="hover:text-[#007CB8]">How It Works</Link></li>
-              <li><Link to="/merchants" className="hover:text-[#007CB8]">Village Shops</Link></li>
-              <li><Link to="/suppliers" className="hover:text-[#007CB8]">Wholesale Suppliers</Link></li>
-              <li><Link to="/drivers" className="hover:text-[#007CB8]">Truck Drivers</Link></li>
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#526058] mb-2">For Users</h4>
+            <ul className="space-y-0 text-sm text-[#141A16]">
+              <li><Link to="/how-it-works" className="inline-flex min-h-[44px] items-center hover:text-[#007CB8]">How It Works</Link></li>
+              <li><Link to="/merchants" className="inline-flex min-h-[44px] items-center hover:text-[#007CB8]">Village Shops</Link></li>
+              <li><Link to="/suppliers" className="inline-flex min-h-[44px] items-center hover:text-[#007CB8]">Wholesale Suppliers</Link></li>
+              <li><Link to="/drivers" className="inline-flex min-h-[44px] items-center hover:text-[#007CB8]">Truck Drivers</Link></li>
             </ul>
           </div>
           <div>
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#526058] mb-3">Help &amp; Apps</h4>
-            <ul className="space-y-2 text-sm text-[#141A16]">
-              <li><Link to="/contact" className="hover:text-[#007CB8]">Call Helper</Link></li>
-              <li><Link to="/download" className="hover:text-[#007CB8]">Install Phone App</Link></li>
-              <li><Link to="/status" className="hover:text-[#007CB8]">System Status</Link></li>
-              <li><Link to="/microservices" className="hover:text-[#007CB8]">Service Architecture</Link></li>
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#526058] mb-2">Help &amp; Apps</h4>
+            <ul className="space-y-0 text-sm text-[#141A16]">
+              <li><Link to="/contact" className="inline-flex min-h-[44px] items-center hover:text-[#007CB8]">Call Helper</Link></li>
+              <li><Link to="/download" className="inline-flex min-h-[44px] items-center hover:text-[#007CB8]">Install Phone App</Link></li>
+              <li><Link to="/status" className="inline-flex min-h-[44px] items-center hover:text-[#007CB8]">System Status</Link></li>
+              <li><Link to="/microservices" className="inline-flex min-h-[44px] items-center hover:text-[#007CB8]">Service Architecture</Link></li>
             </ul>
           </div>
           <div>
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#526058] mb-3">Safety &amp; Legal</h4>
-            <ul className="space-y-2 text-sm text-[#141A16]">
-              <li><Link to="/legal/terms" className="hover:text-[#007CB8]">Terms of Service</Link></li>
-              <li><Link to="/legal/privacy" className="hover:text-[#007CB8]">Privacy Policy</Link></li>
-              <li><Link to="/grievance" className="hover:text-[#007CB8]">Report an Issue</Link></li>
-              <li><Link to="/roadmap" className="hover:text-[#007CB8]">Platform Roadmap</Link></li>
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#526058] mb-2">Safety &amp; Legal</h4>
+            <ul className="space-y-0 text-sm text-[#141A16]">
+              <li><Link to="/legal/terms" className="inline-flex min-h-[44px] items-center hover:text-[#007CB8]">Terms of Service</Link></li>
+              <li><Link to="/legal/privacy" className="inline-flex min-h-[44px] items-center hover:text-[#007CB8]">Privacy Policy</Link></li>
+              <li><Link to="/grievance" className="inline-flex min-h-[44px] items-center hover:text-[#007CB8]">Report an Issue</Link></li>
+              <li><Link to="/roadmap" className="inline-flex min-h-[44px] items-center hover:text-[#007CB8]">Platform Roadmap</Link></li>
             </ul>
           </div>
         </div>
@@ -424,21 +441,32 @@ export function WorkspaceLayout({
         return;
       }
       try {
-        const fsRes = await queryDocuments<Record<string, unknown>>(
-          Col.Notifications,
-          [where("userId", "==", profile.id)],
-          50,
-        ).catch(() => ({ rows: [] as Record<string, unknown>[] }));
-        if (fsRes.rows.length > 0) {
-          const count = fsRes.rows.filter((n) => !n.is_read && !n.read).length;
-          if (!cancelled) setUnreadCount(count);
-          return;
+        const isUnreadRecord = (n: Record<string, unknown>) =>
+          !n.is_read &&
+          !n.read &&
+          !n.viewedAt &&
+          !n.clickedAt &&
+          n.status !== "viewed" &&
+          n.status !== "clicked" &&
+          n.status !== "skipped" &&
+          n.status !== "failed";
+        if (role !== "vehicle") {
+          const fsRes = await queryDocuments<Record<string, unknown>>(
+            "NotificationRecords",
+            [where("recipientId", "==", profile.id)],
+            50,
+          ).catch(() => ({ rows: [] as Record<string, unknown>[] }));
+          if (fsRes.rows.length > 0) {
+            const count = fsRes.rows.filter(isUnreadRecord).length;
+            if (!cancelled) setUnreadCount(count);
+            return;
+          }
         }
         const nRes = await rustApi.listNotifications().catch(() => ({ notifications: [], unreadCount: 0 }));
         const count =
           typeof nRes.unreadCount === "number"
             ? nRes.unreadCount
-            : (nRes.notifications || []).filter((n) => !n.is_read && !n.read).length;
+            : (nRes.notifications || []).filter((n) => isUnreadRecord(n as unknown as Record<string, unknown>)).length;
         if (!cancelled) setUnreadCount(count);
       } catch {
         if (!cancelled) setUnreadCount(0);
@@ -451,7 +479,7 @@ export function WorkspaceLayout({
       cancelled = true;
       window.removeEventListener("lc:notifications-updated", onRefresh);
     };
-  }, [profile?.id, loc.pathname]);
+  }, [profile?.id, role, loc.pathname]);
 
   const inferredRole: UserRole = role || "buyer";
   const theme = ROLE_THEMES[inferredRole];
@@ -493,10 +521,11 @@ export function WorkspaceLayout({
       className={`min-h-[100dvh] flex flex-col text-[#10182C] transition-colors duration-300 ${theme.pageBgClass}`}
     >
       <PwaBanner />
-      <header className={`sticky top-0 z-40 h-16 border-b transition-colors duration-300 ${theme.headerBgClass} ${theme.borderClass}`}>
-        <div className="flex h-full items-center justify-between gap-2 px-3 sm:px-5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <BrandMark to={navItems[0]?.to ?? "/"} />
+      <header className={`sticky top-0 z-40 border-b transition-colors duration-300 ${theme.headerBgClass} ${theme.borderClass}`}>
+        <div className="flex h-16 items-center justify-between gap-2 px-3 sm:px-5">
+          <div className="flex items-center gap-2 min-w-0">
+            <BrandMark to={navItems[0]?.to ?? "/"} compactOnMobile />
+            <span className="sm:hidden truncate text-xs font-bold text-[#141A16]">{roleLabel}</span>
             {profile?.villageId && (
               <span className="hidden xl:inline-block truncate text-xs font-medium text-[#526058]">
                 {profile.villageId}
@@ -504,21 +533,21 @@ export function WorkspaceLayout({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 min-w-0 shrink-0">
             {offline && (
-              <Badge tone="warning">
+              <Badge tone="warning" className="hidden sm:inline-flex">
                 <WifiSlash size={13} />
                 Offline
               </Badge>
             )}
             {proxySupplier && roleLabel === "Support Ops" && (
-              <Badge tone="info">Proxy: {proxySupplier}</Badge>
+              <Badge tone="info" className="hidden sm:inline-flex">Proxy: {proxySupplier}</Badge>
             )}
             <button
               type="button"
               onClick={() => setHelpOpen(true)}
               aria-label={t("callHelper")}
-              className="hidden md:inline-flex min-h-[42px] items-center gap-1.5 rounded-[10px] border border-[#CBD2C9] bg-white px-2.5 text-xs font-semibold text-[#141A16] hover:bg-[#F7F8F6]"
+              className="hidden md:inline-flex min-h-[44px] items-center gap-1.5 rounded-[10px] border border-[#CBD2C9] bg-white px-2.5 text-xs font-semibold text-[#141A16] hover:bg-[#F7F8F6]"
             >
               <PhoneCall size={16} className="text-[#007CB8]" />
               <span className="hidden xl:inline">{t("callHelper")}</span>
@@ -527,7 +556,7 @@ export function WorkspaceLayout({
               aria-label={t("language")}
               value={locale}
               onChange={(e) => setLocale(e.target.value as Locale)}
-              className="hidden lg:block min-h-[42px] rounded-[10px] border border-[#CBD2C9] bg-white px-2 text-xs font-medium text-[#141A16]"
+              className="hidden lg:block min-h-[44px] rounded-[10px] border border-[#CBD2C9] bg-white px-2 text-xs font-medium text-[#141A16]"
             >
               {LOCALES.map((l) => (
                 <option key={l.id} value={l.id}>
@@ -535,7 +564,11 @@ export function WorkspaceLayout({
                 </option>
               ))}
             </select>
-            {actions}
+            {actions && (
+              <div className="hidden sm:flex items-center gap-1.5">
+                {actions}
+              </div>
+            )}
             <div ref={menuRef} className="relative">
               <button
                 type="button"
@@ -543,7 +576,7 @@ export function WorkspaceLayout({
                 aria-expanded={menuOpen}
                 aria-haspopup="menu"
                 aria-label={`${firstName} profile and notifications${unreadCount > 0 ? `, ${unreadCount} unread` : ""}`}
-                className={`inline-flex min-h-[40px] items-center gap-2 rounded-full border pl-1.5 pr-2.5 text-xs sm:text-sm font-bold shadow-xs transition-opacity hover:opacity-95 ${theme.pillClass}`}
+                className={`inline-flex min-h-[44px] items-center gap-1.5 sm:gap-2 rounded-full border pl-1.5 pr-2.5 text-xs sm:text-sm font-bold shadow-xs transition-opacity hover:opacity-95 ${theme.pillClass}`}
               >
                 {profile?.photoUrl ? (
                   <img
@@ -556,7 +589,7 @@ export function WorkspaceLayout({
                     {avatarInitial}
                   </span>
                 )}
-                <span className="max-w-[96px] sm:max-w-[130px] truncate">{firstName}</span>
+                <span className="max-w-[76px] sm:max-w-[130px] truncate">{firstName}</span>
                 {unreadCount > 0 && (
                   <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#DC2626] px-1.5 text-[11px] font-bold leading-none text-white ring-2 ring-white">
                     {unreadCount > 99 ? "99+" : unreadCount}
@@ -569,7 +602,7 @@ export function WorkspaceLayout({
                 <div
                   role="menu"
                   aria-label="Account and notifications"
-                  className="absolute right-0 mt-2 w-60 rounded-[12px] border border-[#E2E6E1] bg-white py-1.5 shadow-lg z-50 text-[#141A16]"
+                  className="absolute right-0 mt-2 w-64 rounded-[12px] border border-[#E2E6E1] bg-white py-1.5 shadow-lg z-50 text-[#141A16]"
                 >
                   <div className="px-3.5 py-2 border-b border-[#E2E6E1]">
                     <div className="text-sm font-bold truncate">{fullName}</div>
@@ -579,7 +612,7 @@ export function WorkspaceLayout({
                     to="/alerts"
                     role="menuitem"
                     onClick={() => setMenuOpen(false)}
-                    className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm font-medium text-[#141A16] hover:bg-[#F7F8F6]"
+                    className="flex min-h-[44px] items-center justify-between gap-2 px-3.5 py-2.5 text-sm font-medium text-[#141A16] hover:bg-[#F7F8F6]"
                   >
                     <span>Notifications &amp; Chat</span>
                     {unreadCount > 0 && (
@@ -592,11 +625,28 @@ export function WorkspaceLayout({
                     to="/profile"
                     role="menuitem"
                     onClick={() => setMenuOpen(false)}
-                    className="flex items-center gap-2 px-3.5 py-2.5 text-sm font-medium text-[#141A16] hover:bg-[#F7F8F6]"
+                    className="flex min-h-[44px] items-center gap-2 px-3.5 py-2.5 text-sm font-medium text-[#141A16] hover:bg-[#F7F8F6]"
                   >
                     <UserCircle size={16} className="text-[#526058]" />
                     <span>Profile &amp; Settings</span>
                   </Link>
+                  <div className="lg:hidden flex items-center justify-between gap-2 px-3.5 py-2 border-t border-[#E2E6E1]">
+                    <label htmlFor="account-locale-select" className="text-xs font-semibold text-[#526058]">
+                      {t("language")}
+                    </label>
+                    <select
+                      id="account-locale-select"
+                      value={locale}
+                      onChange={(e) => setLocale(e.target.value as Locale)}
+                      className="min-h-[44px] rounded-[8px] border border-[#CBD2C9] bg-white px-2 text-xs font-medium text-[#141A16]"
+                    >
+                      {LOCALES.map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.endonym}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                   <button
                     type="button"
                     role="menuitem"
@@ -604,7 +654,7 @@ export function WorkspaceLayout({
                       setMenuOpen(false);
                       void logout();
                     }}
-                    className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-sm font-medium text-[#B91C1C] hover:bg-[#FEF2F2] border-t border-[#E2E6E1] mt-1"
+                    className="flex min-h-[44px] w-full items-center gap-2 px-3.5 py-2.5 text-left text-sm font-medium text-[#B91C1C] hover:bg-[#FEF2F2] border-t border-[#E2E6E1] mt-1"
                   >
                     <SignOut size={16} />
                     <span>Sign out</span>
@@ -614,6 +664,19 @@ export function WorkspaceLayout({
             </div>
           </div>
         </div>
+        {(offline || (proxySupplier && roleLabel === "Support Ops")) && (
+          <div className="sm:hidden flex flex-wrap items-center gap-2 border-t border-[#E2E6E1] bg-white/90 px-3 py-1.5">
+            {offline && (
+              <Badge tone="warning">
+                <WifiSlash size={13} />
+                Offline
+              </Badge>
+            )}
+            {proxySupplier && roleLabel === "Support Ops" && (
+              <Badge tone="info">Proxy: {proxySupplier}</Badge>
+            )}
+          </div>
+        )}
       </header>
 
       <div className="flex flex-1">
@@ -677,12 +740,17 @@ export function WorkspaceLayout({
               <button
                 type="button"
                 onClick={() => setHelpOpen(true)}
-                className="sm:hidden inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#CBD2C9] bg-white px-3 text-xs font-semibold text-[#007CB8]"
+                className="sm:hidden inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[#CBD2C9] bg-white px-3 text-xs font-semibold text-[#007CB8]"
               >
                 <PhoneCall size={14} />
                 {t("callHelper")}
               </button>
             </div>
+            {actions && (
+              <div className="sm:hidden flex flex-wrap items-center gap-2">
+                {actions}
+              </div>
+            )}
             {children}
           </div>
         </main>
@@ -757,7 +825,7 @@ export function WorkspaceLayout({
                 type="button"
                 onClick={() => setMoreOpen(false)}
                 aria-label="Close menu"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border border-[#E2E6E1] text-[#526058] hover:text-[#141A16]"
+                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[8px] border border-[#E2E6E1] text-[#526058] hover:text-[#141A16]"
               >
                 <X size={16} />
               </button>
@@ -795,7 +863,7 @@ export function WorkspaceLayout({
                   id="mobile-locale-select"
                   value={locale}
                   onChange={(e) => setLocale(e.target.value as Locale)}
-                  className="min-h-[40px] rounded-[8px] border border-[#CBD2C9] bg-white px-2.5 text-xs font-medium text-[#141A16]"
+                  className="min-h-[44px] rounded-[8px] border border-[#CBD2C9] bg-white px-2.5 text-xs font-medium text-[#141A16]"
                 >
                   {LOCALES.map((l) => (
                     <option key={l.id} value={l.id}>

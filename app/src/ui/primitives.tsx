@@ -22,12 +22,18 @@ export function Badge({
 }) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold leading-5 whitespace-nowrap ${BADGE_CLASSES[tone]} ${className}`}
+      className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold leading-5 sm:whitespace-nowrap ${BADGE_CLASSES[tone]} ${className}`}
     >
       {children}
     </span>
   );
 }
+
+const BG_UTILITY_RE =
+  /(?:^|\s)bg-(?!cover|contain|center|top|bottom|left|right|no-repeat|repeat|fixed|local|scroll|clip-|origin-|size-|blend-)/;
+const BORDER_COLOR_RE =
+  /(?:^|\s)border-(?:\[#|white|black|transparent|current|inherit|slate-|gray-|zinc-|neutral-|stone-|red-|orange-|amber-|yellow-|lime-|green-|emerald-|teal-|cyan-|sky-|blue-|indigo-|violet-|purple-|fuchsia-|pink-|rose-)/;
+const PADDING_ALL_RE = /(?:^|\s)p-(?:\d|\[)/;
 
 export function Card({
   children,
@@ -38,9 +44,12 @@ export function Card({
   className?: string;
   padding?: string;
 }) {
+  const hasCustomBg = BG_UTILITY_RE.test(className);
+  const hasCustomBorderColor = BORDER_COLOR_RE.test(className);
+  const hasCustomPadding = PADDING_ALL_RE.test(className);
   return (
     <div
-      className={`rounded-[12px] border border-[#E2E6E1] bg-white ${padding} ${className}`}
+      className={`rounded-[12px] border ${hasCustomBorderColor ? "" : "border-[#E2E6E1]"} ${hasCustomBg ? "" : "bg-white"} ${hasCustomPadding ? "" : padding} ${className}`}
     >
       {children}
     </div>
@@ -76,7 +85,7 @@ export function Button({
 }) {
   const sizeClass =
     size === "sm"
-      ? "min-h-[40px] px-3.5 text-xs"
+      ? "min-h-[44px] px-3.5 text-xs"
       : size === "lg"
         ? "min-h-[54px] px-6 text-base"
         : "min-h-[48px] px-4 text-sm";
@@ -277,7 +286,7 @@ export function ErrorBanner({
           type="button"
           onClick={onDismiss}
           aria-label="Dismiss error"
-          className="min-h-[28px] min-w-[28px] flex items-center justify-center rounded hover:bg-black/5"
+          className="min-h-[44px] min-w-[44px] -mt-2 -mr-2 shrink-0 flex items-center justify-center rounded-[8px] hover:bg-black/5"
         >
           <X size={16} />
         </button>
@@ -321,7 +330,7 @@ export function Modal({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-[8px] border border-[#E2E6E1] text-[#526058] hover:text-[#141A16] text-sm font-bold"
+            className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-[8px] border border-[#E2E6E1] text-[#526058] hover:text-[#141A16] text-base font-bold"
           >
             &times;
           </button>

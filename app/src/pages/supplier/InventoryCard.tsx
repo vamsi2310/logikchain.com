@@ -227,6 +227,7 @@ export function UnifiedInventoryCard({
   const originRectRef = useRef<DOMRect | null>(null);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [values, setValues] = useState<InventoryFormValues>({
     skuId: sku.skuId,
     name: sku.name,
@@ -248,6 +249,7 @@ export function UnifiedInventoryCard({
   });
 
   function openEditPopup() {
+    setSaveError(null);
     originRectRef.current = cardRef.current?.getBoundingClientRect() ?? null;
     setEditing(true);
   }
@@ -299,9 +301,12 @@ export function UnifiedInventoryCard({
     e.preventDefault();
     if (!values.name.trim()) return;
     setSaving(true);
+    setSaveError(null);
     try {
       await onSaveEdit(sku.skuId, values);
       await closeEditPopup();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Failed to save inventory item changes. Please try again.");
     } finally {
       setSaving(false);
     }
@@ -400,6 +405,15 @@ export function UnifiedInventoryCard({
                 </Button>
               </div>
             </div>
+
+            {saveError && (
+              <div
+                role="alert"
+                className="rounded-[10px] border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs font-medium text-[#991B1B]"
+              >
+                {saveError}
+              </div>
+            )}
 
             <form id={formId} onSubmit={handleSubmit}>
               <InventoryFormFields

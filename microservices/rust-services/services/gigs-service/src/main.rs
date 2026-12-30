@@ -76,16 +76,21 @@ fn validate_schedule_window(
 
 fn fetch_gig_json(conn: &rusqlite::Connection, gig_id: &str) -> Result<serde_json::Value, StatusCode> {
     conn.query_row(
-        "SELECT id, title, pickup_location, dropoff_location, status, driver_id, price, created_at, supplier_id, route_id, pamphlet_id, estimated_weight_kg, estimated_value_inr, checks_json, start_datetime, vehicle_number, driver_acknowledged_at, current_village_index, current_village_status, arriving_times_json, suspension_reason, support_hold_locked, completed_at, wholesale_order_cutoff_at, scheduled_at, suspended_by, suspended_by_role
-         FROM gigs WHERE id = ?1",
+        "SELECT g.id, g.title, g.pickup_location, g.dropoff_location, g.status, g.driver_id, g.price, g.created_at, g.supplier_id, g.route_id, g.pamphlet_id, g.estimated_weight_kg, g.estimated_value_inr, g.checks_json, g.start_datetime, g.vehicle_number, g.driver_acknowledged_at, g.current_village_index, g.current_village_status, g.arriving_times_json, g.suspension_reason, g.support_hold_locked, g.completed_at, g.wholesale_order_cutoff_at, g.scheduled_at, g.suspended_by, g.suspended_by_role, g.started_at, r.stops_json
+         FROM gigs g
+         LEFT JOIN routes r ON r.route_id = g.route_id
+         WHERE g.id = ?1",
         rusqlite::params![gig_id],
         |row| {
             let checks_str: String = row.get::<_, Option<String>>(13).unwrap_or(None).unwrap_or_else(|| "{}".to_string());
             let checks: serde_json::Value = serde_json::from_str(&checks_str).unwrap_or_else(|_| json!({}));
             let arr_str: String = row.get::<_, Option<String>>(19).unwrap_or(None).unwrap_or_else(|| "{}".to_string());
             let arriving_times: serde_json::Value = serde_json::from_str(&arr_str).unwrap_or_else(|_| json!({}));
+            let stops_str: String = row.get::<_, Option<String>>(28).unwrap_or(None).unwrap_or_else(|| "[]".to_string());
+            let stops: serde_json::Value = serde_json::from_str(&stops_str).unwrap_or_else(|_| json!([]));
             let driver_id: Option<String> = row.get(5)?;
             let start_dt: Option<String> = row.get::<_, Option<String>>(14).unwrap_or(None);
+            let started_at: Option<String> = row.get::<_, Option<String>>(27).unwrap_or(None);
             Ok(json!({
                 "id": row.get::<_, String>(0)?,
                 "gigId": row.get::<_, String>(0)?,
@@ -105,6 +110,7 @@ fn fetch_gig_json(conn: &rusqlite::Connection, gig_id: &str) -> Result<serde_jso
                 "checks": checks,
                 "startDatetime": start_dt,
                 "scheduledStartAt": start_dt,
+                "startedAt": started_at,
                 "wholesaleOrderCutoffAt": row.get::<_, Option<String>>(23).unwrap_or(None),
                 "scheduledAt": row.get::<_, Option<String>>(24).unwrap_or(None),
                 "vehicleNumber": row.get::<_, Option<String>>(15).unwrap_or(None),
@@ -112,6 +118,7 @@ fn fetch_gig_json(conn: &rusqlite::Connection, gig_id: &str) -> Result<serde_jso
                 "currentVillageIndex": row.get::<_, i64>(17).unwrap_or(0),
                 "currentVillageStatus": row.get::<_, Option<String>>(18).unwrap_or(None).unwrap_or_else(|| "none".to_string()),
                 "arrivingTimes": arriving_times,
+                "stops": stops,
                 "suspensionReason": row.get::<_, Option<String>>(20).unwrap_or(None),
                 "supportHoldLocked": row.get::<_, i64>(21).unwrap_or(0) != 0,
                 "completedAt": row.get::<_, Option<String>>(22).unwrap_or(None),
@@ -127,17 +134,27 @@ async fn handle_list_gigs(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, StatusCode> {
-    let caller_role = headers.get("x-user-role").and_then(|h| h.to_str().ok()).unwrap_or("");
+    let caller_role = headers.get("x-user-role").and_then(|h| h.to_str().ok()).unwrap_or("").trim();
+    let caller_uid = headers.get("x-user-uid").and_then(|h| h.to_str().ok()).unwrap_or("").trim();
+    let caller_supplier_id = headers
+        .get("x-supplier-id")
+        .or_else(|| headers.get("x-supplier-context"))
+        .and_then(|h| h.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let mut stmt = conn.prepare("SELECT id, title, pickup_location, dropoff_location, status, driver_id, price, created_at, supplier_id, route_id, pamphlet_id, estimated_weight_kg, estimated_value_inr, checks_json, start_datetime, vehicle_number, driver_acknowledged_at, current_village_index, current_village_status, arriving_times_json, suspension_reason, support_hold_locked, completed_at, wholesale_order_cutoff_at, scheduled_at, suspended_by, suspended_by_role FROM gigs ORDER BY created_at DESC LIMIT 50")
+    let mut stmt = conn.prepare("SELECT g.id, g.title, g.pickup_location, g.dropoff_location, g.status, g.driver_id, g.price, g.created_at, g.supplier_id, g.route_id, g.pamphlet_id, g.estimated_weight_kg, g.estimated_value_inr, g.checks_json, g.start_datetime, g.vehicle_number, g.driver_acknowledged_at, g.current_village_index, g.current_village_status, g.arriving_times_json, g.suspension_reason, g.support_hold_locked, g.completed_at, g.wholesale_order_cutoff_at, g.scheduled_at, g.suspended_by, g.suspended_by_role, g.started_at, r.stops_json FROM gigs g LEFT JOIN routes r ON r.route_id = g.route_id ORDER BY g.created_at DESC LIMIT 100")
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let gigs: Vec<serde_json::Value> = stmt.query_map([], |row| {
         let checks_str: String = row.get::<_, Option<String>>(13).unwrap_or(None).unwrap_or_else(|| "{}".to_string());
         let checks: serde_json::Value = serde_json::from_str(&checks_str).unwrap_or_else(|_| json!({}));
         let arr_str: String = row.get::<_, Option<String>>(19).unwrap_or(None).unwrap_or_else(|| "{}".to_string());
         let arriving_times: serde_json::Value = serde_json::from_str(&arr_str).unwrap_or_else(|_| json!({}));
+        let stops_str: String = row.get::<_, Option<String>>(28).unwrap_or(None).unwrap_or_else(|| "[]".to_string());
+        let stops: serde_json::Value = serde_json::from_str(&stops_str).unwrap_or_else(|_| json!([]));
         let driver_id: Option<String> = row.get(5)?;
         let start_dt: Option<String> = row.get::<_, Option<String>>(14).unwrap_or(None);
+        let started_at: Option<String> = row.get::<_, Option<String>>(27).unwrap_or(None);
         let status: String = row.get(4)?;
         Ok(json!({
             "id": row.get::<_, String>(0)?,
@@ -158,6 +175,7 @@ async fn handle_list_gigs(
             "checks": checks,
             "startDatetime": start_dt,
             "scheduledStartAt": start_dt,
+            "startedAt": started_at,
             "wholesaleOrderCutoffAt": row.get::<_, Option<String>>(23).unwrap_or(None),
             "scheduledAt": row.get::<_, Option<String>>(24).unwrap_or(None),
             "vehicleNumber": row.get::<_, Option<String>>(15).unwrap_or(None),
@@ -165,6 +183,7 @@ async fn handle_list_gigs(
             "currentVillageIndex": row.get::<_, i64>(17).unwrap_or(0),
             "currentVillageStatus": row.get::<_, Option<String>>(18).unwrap_or(None).unwrap_or_else(|| "none".to_string()),
             "arrivingTimes": arriving_times,
+            "stops": stops,
             "suspensionReason": row.get::<_, Option<String>>(20).unwrap_or(None),
             "supportHoldLocked": row.get::<_, i64>(21).unwrap_or(0) != 0,
             "completedAt": row.get::<_, Option<String>>(22).unwrap_or(None),
@@ -173,16 +192,28 @@ async fn handle_list_gigs(
         }))
     }).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .filter_map(|r| r.ok())
-    .filter(|g| {
-        if caller_role == "buyer" {
-            matches!(
-                g.get("status").and_then(|v| v.as_str()).unwrap_or(""),
-                "scheduled" | "loading" | "running"
-            )
-        } else {
-            true
+    .filter(|g| match caller_role {
+        "support" => true,
+        "buyer" | "merchant" => matches!(
+            g.get("status").and_then(|v| v.as_str()).unwrap_or(""),
+            "scheduled" | "loading" | "running"
+        ),
+        "vehicle" => {
+            !caller_uid.is_empty()
+                && (g.get("driverId").and_then(|v| v.as_str()) == Some(caller_uid)
+                    || g.get("vehicleId").and_then(|v| v.as_str()) == Some(caller_uid))
         }
+        "supplier" => {
+            let gig_sup = g.get("supplierId").and_then(|v| v.as_str());
+            if let Some(sup_id) = caller_supplier_id {
+                gig_sup == Some(sup_id)
+            } else {
+                !caller_uid.is_empty() && gig_sup == Some(caller_uid)
+            }
+        }
+        _ => false,
     })
+    .take(50)
     .collect();
 
     Ok(Json(json!({ "success": true, "gigs": gigs })))
@@ -827,12 +858,23 @@ async fn handle_update_gig(
     Ok(Json(json!({ "success": true, "gig": gig })))
 }
 
+async fn handle_acknowledge_gig_alias(
+    state: State<AppState>,
+    headers: HeaderMap,
+    Path(gig_id): Path<String>,
+    payload: Option<Json<serde_json::Value>>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let body = payload.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    handle_gig_action(state, headers, Path(format!("{}:acknowledge", gig_id)), Some(Json(body))).await
+}
+
 async fn handle_gig_action(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(gig_action): Path<String>,
-    Json(payload): Json<serde_json::Value>,
+    payload: Option<Json<serde_json::Value>>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let payload = payload.map(|Json(v)| v).unwrap_or_else(|| json!({}));
     let (gig_id, action) = match gig_action.rsplit_once(':') {
         Some((id, act)) => (id, act.to_string()),
         None => {
@@ -871,10 +913,16 @@ async fn handle_gig_action(
         let conn = state.pool.get().map_err(|e| {
             (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } })))
         })?;
-        let (status, driver_id): (String, Option<String>) = conn
-            .query_row("SELECT status, driver_id FROM gigs WHERE id = ?1", rusqlite::params![gig_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        let (status, driver_id, support_hold_locked): (String, Option<String>, i64) = conn
+            .query_row("SELECT status, driver_id, support_hold_locked FROM gigs WHERE id = ?1", rusqlite::params![gig_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .map_err(|_| (StatusCode::NOT_FOUND, Json(json!({ "error": { "code": "NOT_FOUND", "message": "Gig not found." } }))))?;
-        if !matches!(status.as_str(), "running" | "created" | "assigned" | "scheduled" | "suspended") {
+        if status == "suspended" || support_hold_locked != 0 {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({ "error": { "code": "FAILED_PRECONDITION", "message": "Suspended or support-held gigs cannot be acknowledged." } })),
+            ));
+        }
+        if !matches!(status.as_str(), "running" | "created" | "assigned" | "scheduled") {
             return Err((
                 StatusCode::CONFLICT,
                 Json(json!({ "error": { "code": "FAILED_PRECONDITION", "message": "Gig must be assigned before driver acknowledgment." } })),
@@ -960,41 +1008,16 @@ async fn handle_gig_action(
                 ));
             }
         }
+        let started_at = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE gigs SET status = 'running', started_at = COALESCE(started_at, ?1), current_village_status = CASE WHEN current_village_status = 'none' OR current_village_status IS NULL THEN 'in_transit' ELSE current_village_status END, updated_at = datetime('now') WHERE id = ?2",
+            rusqlite::params![started_at, gig_id],
+        )
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))))?;
         drop(conn);
         let gig = update_gig_status_and_fetch(&state, gig_id, Some("running"), None, payload)
             .await
             .map_err(|sc| (sc, Json(json!({ "error": { "code": "GIG_START_ERROR", "message": "Failed to start journey." } }))))?;
-        return Ok(Json(json!({ "success": true, "gig": gig })));
-    }
-
-    if action == "complete" {
-        let conn = state.pool.get().map_err(|e| {
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } })))
-        })?;
-        let status: String = conn
-            .query_row("SELECT status FROM gigs WHERE id = ?1", rusqlite::params![gig_id], |r| r.get(0))
-            .map_err(|_| (StatusCode::NOT_FOUND, Json(json!({ "error": { "code": "NOT_FOUND", "message": "Gig not found." } }))))?;
-        if !matches!(status.as_str(), "running" | "started" | "in_transit" | "dispatched") {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(json!({ "error": { "code": "INVALID_STATE_TRANSITION", "message": "Only in-transit gigs can be completed." } })),
-            ));
-        }
-        let payload_pending = payload
-            .get("pendingOrdersCount")
-            .or_else(|| payload.get("unresolvedOrdersCount"))
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
-        if payload_pending > 0 {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(json!({ "error": { "code": "PENDING_ORDERS_REMAIN", "message": format!("{} order(s) are still pending. Deliver or mark them Failed/Undelivered before completing the gig.", payload_pending) } })),
-            ));
-        }
-        drop(conn);
-        let gig = update_gig_status_and_fetch(&state, gig_id, Some("completed"), None, payload)
-            .await
-            .map_err(|sc| (sc, Json(json!({ "error": { "code": "GIG_COMPLETE_ERROR", "message": "Failed to complete gig." } }))))?;
         return Ok(Json(json!({ "success": true, "gig": gig })));
     }
 
@@ -1252,9 +1275,72 @@ async fn handle_gig_action(
                 Json(json!({ "error": { "code": "FAILED_PRECONDITION", "message": "Only running gigs can be completed." } })),
             ));
         }
+        let unresolved_orders_opt = payload
+            .get("unresolvedOrdersCount")
+            .or_else(|| payload.get("pendingOrdersCount"))
+            .and_then(|v| v.as_i64());
+        drop(conn);
+        let unresolved_orders = match unresolved_orders_opt {
+            Some(n) => n,
+            None => {
+                let orders_url = std::env::var("ORDERS_SERVICE_URL")
+                    .unwrap_or_else(|_| "http://orders-service:4002".to_string());
+                let check_url = format!("{}/v1/gigs/{}/orders", orders_url.trim_end_matches('/'), gig_id);
+                let client = reqwest::Client::new();
+                let resp = client
+                    .get(&check_url)
+                    .header("x-user-role", "support")
+                    .send()
+                    .await
+                    .map_err(|_| {
+                        (
+                            StatusCode::CONFLICT,
+                            Json(json!({ "error": { "code": "PENDING_ORDERS_CHECK_FAILED", "message": "Unable to verify remaining orders before completing the gig." } })),
+                        )
+                    })?;
+                if !resp.status().is_success() {
+                    return Err((
+                        StatusCode::CONFLICT,
+                        Json(json!({ "error": { "code": "PENDING_ORDERS_CHECK_FAILED", "message": "Unable to verify remaining orders before completing the gig." } })),
+                    ));
+                }
+                let data: serde_json::Value = resp.json().await.map_err(|_| {
+                    (
+                        StatusCode::CONFLICT,
+                        Json(json!({ "error": { "code": "PENDING_ORDERS_CHECK_FAILED", "message": "Invalid orders response while verifying remaining orders." } })),
+                    )
+                })?;
+                data.get("orders")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|o| {
+                                let st = o
+                                    .get("deliveryStatus")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_ascii_lowercase();
+                                !matches!(
+                                    st.as_str(),
+                                    "delivered" | "completed" | "submitted" | "failed_undelivered" | "cancelled" | "rto_initiated"
+                                )
+                            })
+                            .count() as i64
+                    })
+                    .unwrap_or(0)
+            }
+        };
+        if unresolved_orders > 0 {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({ "error": { "code": "PENDING_ORDERS_REMAIN", "message": format!("{} order(s) are still pending. Deliver or mark them Failed/Undelivered before completing the gig.", unresolved_orders) } })),
+            ));
+        }
+        let conn = state.pool.get().map_err(|e| {
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } })))
+        })?;
         let final_stop_done = village_status == "left"
             || payload.get("finalStopCompleted").and_then(|v| v.as_bool()).unwrap_or(false);
-        let unresolved_orders = payload.get("unresolvedOrdersCount").and_then(|v| v.as_i64()).unwrap_or(0);
         let cash_reconciled = payload
             .get("cashReconciled")
             .or_else(|| payload.get("reconciliation").and_then(|r| r.get("cashReconciled")))
@@ -1265,7 +1351,7 @@ async fn handle_gig_action(
             .or_else(|| payload.get("reconciliation").and_then(|r| r.get("stockReconciled")))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        if !final_stop_done || unresolved_orders > 0 || !cash_reconciled || !stock_reconciled {
+        if !final_stop_done || !cash_reconciled || !stock_reconciled {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "error": { "code": "FAILED_PRECONDITION", "message": "Completion requires final stop left, all gig orders resolved (delivered or failed/returned), and cash/unsold stock reconciled." } })),
@@ -1705,7 +1791,7 @@ async fn handle_geofence_event(
     }
     let valid = matches!(
         (cur_stop_status.as_str(), event),
-        ("none", "arriving") | ("arriving", "reached") | ("reached", "left")
+        ("none" | "in_transit", "arriving") | ("arriving", "reached") | ("reached", "left")
     );
     if !valid {
         return Err((
@@ -1888,14 +1974,18 @@ async fn handle_stop_progress(
     let caller_role = headers.get("x-user-role").and_then(|h| h.to_str().ok()).unwrap_or("");
     let caller_uid = headers.get("x-user-uid").and_then(|h| h.to_str().ok()).unwrap_or("");
     let caller_status = headers.get("x-user-status").and_then(|h| h.to_str().ok()).unwrap_or("");
+    let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let (status, driver_id, cur_idx, cur_stop_status, arr_str): (String, Option<String>, i64, String, String) = conn
+        .query_row(
+            "SELECT status, driver_id, current_village_index, current_village_status, arriving_times_json FROM gigs WHERE id = ?1",
+            rusqlite::params![gig_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .map_err(|_| StatusCode::NOT_FOUND)?;
     if caller_role == "vehicle" {
         if caller_status != "approved" {
             return Err(StatusCode::FORBIDDEN);
         }
-        let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let (status, driver_id): (String, Option<String>) = conn
-            .query_row("SELECT status, driver_id FROM gigs WHERE id = ?1", rusqlite::params![gig_id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(|_| StatusCode::NOT_FOUND)?;
         if !caller_uid.is_empty() && driver_id.as_deref() != Some(caller_uid) {
             return Err(StatusCode::FORBIDDEN);
         }
@@ -1903,6 +1993,67 @@ async fn handle_stop_progress(
             return Err(StatusCode::CONFLICT);
         }
     }
+
+    let action = payload
+        .get("action")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let village_id = payload
+        .get("villageId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let stop_status = payload
+        .get("stopStatus")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(action)
+        .unwrap_or(&cur_stop_status);
+    let advance_stop = payload
+        .get("advanceStop")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let next_idx = payload
+        .get("activeVillageIndex")
+        .and_then(|v| v.as_i64())
+        .unwrap_or_else(|| if advance_stop { cur_idx + 1 } else { cur_idx });
+    let mut arriving_times: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&arr_str).unwrap_or_default();
+    let now_ts = Utc::now().to_rfc3339();
+    if let Some(vid) = village_id {
+        arriving_times.insert(vid.to_string(), json!(now_ts));
+    }
+    let next_arr_json = serde_json::to_string(&arriving_times).unwrap_or_else(|_| "{}".to_string());
+    conn.execute(
+        "UPDATE gigs SET status = 'running', current_village_index = ?1, current_village_status = ?2, arriving_times_json = ?3, updated_at = datetime('now') WHERE id = ?4",
+        rusqlite::params![next_idx, stop_status, next_arr_json, gig_id],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let _ = insert_outbox_event(
+        &conn,
+        &OutboxEvent {
+            id: Uuid::new_v4().to_string(),
+            service: state.service_name.clone(),
+            aggregate_type: "GigStopProgress".to_string(),
+            aggregate_id: format!("prog_{}_{}", gig_id, Uuid::new_v4().simple()),
+            operation: "INSERT".to_string(),
+            payload: json!({
+                "gigId": gig_id,
+                "action": action,
+                "villageId": village_id,
+                "activeVillageIndex": next_idx,
+                "stopStatus": stop_status,
+                "updatedAt": now_ts,
+            }),
+            firestore_collection: "GigStopProgress".to_string(),
+            created_at: Utc::now(),
+            synced_at: None,
+        },
+    );
+    drop(conn);
+
     let gig = update_gig_status_and_fetch(&state, &gig_id, Some("running"), None, payload).await?;
     Ok(Json(json!({ "success": true, "gig": gig })))
 }
@@ -2172,11 +2323,47 @@ async fn handle_generate_schedule_gigs(
         .unwrap_or_else(|| Utc::now().format("%Y-%m-%d").to_string());
     let gig_id = format!("gig_{}_{}", schedule_id, target_date.replace('-', ""));
     let title = format!("{} ({} {})", name, target_date, dep_time);
+    let pamphlet_id = payload
+        .get("pamphletId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let start_datetime = payload
+        .get("startDatetime")
+        .or_else(|| payload.get("scheduledStartAt"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("{}T{}:00Z", target_date, dep_time));
+    let wholesale_order_cutoff_at = payload
+        .get("wholesaleOrderCutoffAt")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            chrono::DateTime::parse_from_rfc3339(&start_datetime)
+                .ok()
+                .map(|dt| (dt.with_timezone(&Utc) - chrono::Duration::hours(4)).to_rfc3339())
+        });
 
     conn.execute(
-        "INSERT OR IGNORE INTO gigs (id, title, pickup_location, dropoff_location, status, driver_id, price, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, 'staged', ?5, 0, datetime('now'), datetime('now'))",
-        rusqlite::params![gig_id, title, "Supplier Hub", route_id, vehicle_id],
+        "INSERT OR IGNORE INTO gigs (id, title, pickup_location, dropoff_location, status, driver_id, price, supplier_id, route_id, pamphlet_id, start_datetime, wholesale_order_cutoff_at, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 'staged', ?5, 0, ?6, ?7, ?8, ?9, ?10, datetime('now'), datetime('now'))",
+        rusqlite::params![
+            gig_id,
+            title,
+            "Supplier Hub",
+            route_id,
+            vehicle_id,
+            sup_id,
+            route_id,
+            pamphlet_id,
+            start_datetime,
+            wholesale_order_cutoff_at
+        ],
     )
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))))?;
 
@@ -2185,11 +2372,30 @@ async fn handle_generate_schedule_gigs(
         "gigId": gig_id,
         "supplierId": sup_id,
         "routeId": route_id,
+        "pamphletId": pamphlet_id,
+        "driverId": vehicle_id,
         "vehicleId": vehicle_id,
         "title": title,
-        "status": "STAGED",
-        "startDatetime": format!("{}T{}:00Z", target_date, dep_time)
+        "status": "staged",
+        "startDatetime": start_datetime,
+        "scheduledStartAt": start_datetime,
+        "wholesaleOrderCutoffAt": wholesale_order_cutoff_at
     });
+    let _ = insert_outbox_event(
+        &conn,
+        &OutboxEvent {
+            id: Uuid::new_v4().to_string(),
+            service: state.service_name.clone(),
+            aggregate_type: "Gig".to_string(),
+            aggregate_id: gig_id.clone(),
+            operation: "UPSERT".to_string(),
+            payload: gig_doc.clone(),
+            firestore_collection: "Gigs".to_string(),
+            created_at: Utc::now(),
+            synced_at: None,
+        },
+    );
+    drop(conn);
     let _ = state.outbox_worker.flush_batch().await;
     Ok((StatusCode::CREATED, Json(json!({ "success": true, "gig": gig_doc }))))
 }
@@ -2456,6 +2662,7 @@ async fn main() -> anyhow::Result<()> {
             "ALTER TABLE gigs ADD COLUMN scheduled_at TEXT",
             "ALTER TABLE gigs ADD COLUMN suspended_by TEXT",
             "ALTER TABLE gigs ADD COLUMN suspended_by_role TEXT",
+            "ALTER TABLE gigs ADD COLUMN started_at TEXT",
         ] {
             let _ = conn.execute(alter, []);
         }
@@ -2587,6 +2794,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/routes/:route_id", put(handle_upsert_route))
         .route("/v1/gigs", get(handle_list_gigs).post(handle_create_gig))
         .route("/v1/gigs/:gig_id", patch(handle_update_gig).post(handle_gig_action).delete(handle_delete_gig))
+        .route("/v1/gigs/:gig_id/acknowledge", post(handle_acknowledge_gig_alias))
         .route("/v1/gigs/:gig_id/schedule", post(handle_schedule_gig))
         .route("/v1/gigs/:gig_id/assignment", patch(handle_assign_gig))
         .route("/v1/gigs/:gig_id/geofence-event", post(handle_geofence_event))

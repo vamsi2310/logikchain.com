@@ -1,16 +1,16 @@
 import { useEffect, useState } from "react";
-import { Bell, Lock, WifiSlash } from "@phosphor-icons/react";
+import { ArrowRight, Bell, Lock, Sliders, UserCircle, WifiSlash } from "@phosphor-icons/react";
 import { WorkspaceLayout } from "@/ui/Layout";
 import { Badge, Button, Card, ErrorBanner } from "@/ui/primitives";
 import { rustApi } from "@/api/microservices";
 import { formatAppError } from "@/api/errors";
 import { useToast } from "@/state/toast";
 import { useOnline } from "@/state/offline";
-import { useSession } from "@/state/session";
+import { roleHome, useSession } from "@/state/session";
 
 export function NotificationPreferencesPage() {
   const { role } = useSession();
-  const online = useOnline();
+  const { online } = useOnline();
   const { push } = useToast();
   const [prefs, setPrefs] = useState({ push: true, sms: true, whatsapp: true });
   const [loading, setLoading] = useState(true);
@@ -49,8 +49,15 @@ export function NotificationPreferencesPage() {
     }
   }
 
+  const navItems = [
+    { to: roleHome(role ?? "buyer"), label: "Back to workspace", icon: <ArrowRight size={18} /> },
+    { to: "/profile", label: "Profile", icon: <UserCircle size={18} /> },
+    { to: "/alerts", label: "Alerts & Chat", icon: <Bell size={18} /> },
+    { to: "/notifications/preferences", label: "Preferences", icon: <Sliders size={18} />, end: true },
+  ];
+
   return (
-    <WorkspaceLayout title="Notification Preferences" roleLabel={role || "Account"} navItems={[]}>
+    <WorkspaceLayout title="Notification Preferences" roleLabel={role || "Account"} navItems={navItems}>
       {!online && (
         <ErrorBanner
           tone="warning"

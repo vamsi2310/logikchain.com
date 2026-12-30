@@ -1,5 +1,6 @@
 import { api } from "./client";
 import { supportApi } from "./support";
+import type { NotificationLocale } from "@/types/notifications";
 
 export interface MicroserviceHealth {
   id: string;
@@ -843,7 +844,7 @@ export const rustApi = {
     push: boolean;
     sms: boolean;
     whatsapp: boolean;
-    locale?: "en" | "te";
+    locale?: NotificationLocale;
   }) => api.put<{ success: boolean; preferences: Record<string, unknown> }>("/v1/notifications/preferences", body),
   listSupportNotificationChannels: () =>
     api.get<{ channels: Record<string, unknown>[] }>("/v1/support/notifications/channels"),
@@ -876,6 +877,57 @@ export const rustApi = {
   resumeNotificationCampaign: (campaignId: string, body: { channels: string[] }) =>
     api.post<{ success: boolean; campaign: Record<string, unknown> }>(
       `/v1/support/notifications/campaigns/${encodeURIComponent(campaignId)}/resume`,
+      body,
+    ),
+
+  // Two-Profile Business Entities (001-identity-access): 1:N Shops, 1:N Vehicles, Company Profile
+  listMyShops: (params?: { ownerUid?: string; mine?: boolean; villageId?: string; activeOnly?: boolean }) => {
+    const q = new URLSearchParams();
+    if (params?.ownerUid) q.set("ownerUid", params.ownerUid);
+    if (params?.mine) q.set("mine", "true");
+    if (params?.villageId) q.set("villageId", params.villageId);
+    if (params?.activeOnly) q.set("activeOnly", "true");
+    const suffix = q.toString() ? `?${q.toString()}` : "";
+    return api.get<{ success: boolean; shops: Record<string, unknown>[] }>(`/v1/shops${suffix}`);
+  },
+  createShop: (body: Record<string, unknown>) =>
+    api.post<{ success: boolean; shop: Record<string, unknown> }>("/v1/shops", body),
+  updateShop: (shopId: string, body: Record<string, unknown>) =>
+    api.patch<{ success: boolean; shop: Record<string, unknown> }>(`/v1/shops/${encodeURIComponent(shopId)}`, body),
+  deactivateShop: (shopId: string, reason: string) =>
+    api.post<{ success: boolean; shopId: string; status: string }>(
+      `/v1/shops/${encodeURIComponent(shopId)}/deactivate`,
+      { reason },
+    ),
+
+  listMyVehicles: (params?: { ownerUid?: string; mine?: boolean; activeOnly?: boolean }) => {
+    const q = new URLSearchParams();
+    if (params?.ownerUid) q.set("ownerUid", params.ownerUid);
+    if (params?.mine) q.set("mine", "true");
+    if (params?.activeOnly) q.set("activeOnly", "true");
+    const suffix = q.toString() ? `?${q.toString()}` : "";
+    return api.get<{ success: boolean; vehicles: Record<string, unknown>[] }>(`/v1/vehicles${suffix}`);
+  },
+  createVehicle: (body: Record<string, unknown>) =>
+    api.post<{ success: boolean; vehicle: Record<string, unknown> }>("/v1/vehicles", body),
+  updateVehicle: (vehicleId: string, body: Record<string, unknown>) =>
+    api.patch<{ success: boolean; vehicle: Record<string, unknown> }>(
+      `/v1/vehicles/${encodeURIComponent(vehicleId)}`,
+      body,
+    ),
+  deactivateVehicle: (vehicleId: string, reason: string) =>
+    api.post<{ success: boolean; vehicleId: string; status: string }>(
+      `/v1/vehicles/${encodeURIComponent(vehicleId)}/deactivate`,
+      { reason },
+    ),
+
+  getSupplierCompanyProfile: (supplierId: string) =>
+    api.get<{ success: boolean; companyProfile: Record<string, unknown> | null }>(
+      `/v1/suppliers/${encodeURIComponent(supplierId)}/company-profile`,
+    ),
+  upsertSupplierCompanyProfile: (supplierId: string, body: Record<string, unknown>) =>
+    api.put<{ success: boolean; companyProfile: Record<string, unknown> }>(
+      `/v1/suppliers/${encodeURIComponent(supplierId)}/company-profile`,
       body,
     ),
 };

@@ -37,6 +37,94 @@ struct InboundSyncRequest {
 }
 
 
+async fn handle_cash_summary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(driver_id): Path<String>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let caller_role = headers.get("x-user-role").and_then(|h| h.to_str().ok()).unwrap_or("").trim();
+    let caller_uid = headers.get("x-user-uid").and_then(|h| h.to_str().ok()).unwrap_or("").trim();
+    if caller_role == "vehicle" && !caller_uid.is_empty() && caller_uid != driver_id {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "code": "PERMISSION_DENIED", "message": "Drivers can only view their own cash summary." } })),
+        ));
+    }
+    let conn = state.pool.get().map_err(|e| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } })))
+    })?;
+    let (entry_count, total_collected, settled_amount, in_custody_amount): (i64, f64, f64, f64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(amount), 0.0), COALESCE(SUM(CASE WHEN status = 'settled' THEN amount ELSE 0.0 END), 0.0), COALESCE(SUM(CASE WHEN status = 'collected' THEN amount ELSE 0.0 END), 0.0) FROM cash_entries WHERE collected_by = ?1",
+            rusqlite::params![driver_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap_or((0, 0.0, 0.0, 0.0));
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "success": true,
+            "driverId": driver_id,
+            "entryCount": entry_count,
+            "totalCollected": total_collected,
+            "settledAmount": settled_amount,
+            "inCustodyAmount": in_custody_amount,
+        })),
+    ))
+}
+
+async fn handle_cash_custody(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let caller_role = headers.get("x-user-role").and_then(|h| h.to_str().ok()).unwrap_or("").trim();
+    let caller_uid = headers.get("x-user-uid").and_then(|h| h.to_str().ok()).unwrap_or("").trim();
+    if !matches!(caller_role, "support" | "vehicle" | "supplier" | "merchant") {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "code": "PERMISSION_DENIED", "message": "Authenticated role required." } })),
+        ));
+    }
+    let conn = state.pool.get().map_err(|e| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } })))
+    })?;
+    let mut stmt = conn
+        .prepare("SELECT id, order_id, amount, collected_by, status, created_at, updated_at FROM cash_entries ORDER BY created_at DESC LIMIT 200")
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))))?;
+    let entries: Vec<serde_json::Value> = stmt
+        .query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "cashId": r.get::<_, String>(0)?,
+                "orderId": r.get::<_, String>(1)?,
+                "amount": r.get::<_, f64>(2)?,
+                "collectedBy": r.get::<_, String>(3)?,
+                "status": r.get::<_, String>(4)?,
+                "createdAt": r.get::<_, String>(5)?,
+                "updatedAt": r.get::<_, String>(6)?,
+            }))
+        })
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))))?
+        .flatten()
+        .filter(|e| {
+            if caller_role == "support" {
+                true
+            } else {
+                !caller_uid.is_empty() && e.get("collectedBy").and_then(|v| v.as_str()) == Some(caller_uid)
+            }
+        })
+        .collect();
+    let total_in_custody: f64 = entries
+        .iter()
+        .filter(|e| e.get("status").and_then(|v| v.as_str()) == Some("collected"))
+        .filter_map(|e| e.get("amount").and_then(|v| v.as_f64()))
+        .sum();
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "success": true, "entries": entries, "totalInCustody": total_in_custody })),
+    ))
+}
+
 async fn handle_collect_cash(
     State(state): State<AppState>,
     Json(payload): Json<serde_json::Value>,
@@ -233,6 +321,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/internal/reconcile", post(handle_reconcile))
         
         .route("/v1/cash/collect", post(handle_collect_cash))
+        .route("/v1/cash/collections", post(handle_collect_cash))
+        .route("/v1/cash/custody", get(handle_cash_custody))
+        .route("/v1/cash/summary/:driver_id", get(handle_cash_summary))
         .route("/v1/merchant/retail-orders/:order_id/collect-cash", post(handle_collect_retail_cash))
         .route("/cash/collect", post(handle_collect_cash))
     

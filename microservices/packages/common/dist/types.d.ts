@@ -5,7 +5,8 @@ export interface AuthenticatedUser {
     email?: string;
     phoneNumber?: string;
     role: UserRole;
-    status: 'active' | 'suspended' | 'pending';
+    status: 'active' | 'approved' | 'suspended' | 'pending';
+    supplierId?: string;
     claims: Record<string, unknown>;
 }
 export interface ClientContext {

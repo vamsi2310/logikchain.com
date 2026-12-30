@@ -71,16 +71,26 @@ service cloud.firestore {
       return [
         "name", "firstName", "lastName", "photoUrl", "display_name", "address", "contactInfo", "location", "villageId", "locale",
         "selectedMerchantId", "shopDetails", "gstin", "vehicleNumber",
-        "vehicleType", "permissions", "shiftSchedule", "workingDays"
+        "vehicleType", "shiftSchedule", "workingDays"
       ];
     }
 
     function profileForbiddenKeys() {
       return [
-        "role", "status", "supplierId", "activeSubscriptionId",
+        "role", "status", "supplierId", "activeSubscriptionId", "permissions",
         "deviceTokens", "activeBeneficiaryId", "payoutMethod", "panNumber",
         "otpLocked", "otpFailedAttempts", "otpLastSentAt"
       ];
+    }
+
+    function isVehicleRole() {
+      return request.auth.token.get("role", "") == "vehicle" ||
+        (exists(profilePath()) && callerProfile().get("role", "") == "vehicle");
+    }
+
+    function isDeliveryDisputeNotification(data) {
+      return data.get("category", "") in ["dispute", "delivery_disputed"] ||
+        data.get("sourceType", "") == "merchant.delivery_dispute";
     }
 
     match /UserProfiles/{userId} {
@@ -99,6 +109,26 @@ service cloud.firestore {
 
     match /UserPii/{userId} {
       allow read, write: if false;
+    }
+
+    match /Shops/{shopId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    match /Vehicles/{vehicleId} {
+      allow read: if signedIn() && (
+        isSupport() ||
+        resource.data.get("ownerUid", "") == uid() ||
+        isProductSupplierOwner(resource.data.get("supplierId", "")) ||
+        resource.data.get("isActive", true) == true
+      );
+      allow write: if false;
+    }
+
+    match /SupplierProfiles/{supplierId} {
+      allow read: if signedIn();
+      allow write: if false;
     }
 
     match /Countries/{id} {
@@ -267,6 +297,19 @@ service cloud.firestore {
         );
         allow write: if false;
       }
+    }
+
+    match /MerchantDeliverySubmissions/{id} {
+      allow read: if signedIn() && (
+        isSupport() ||
+        (
+          !isVehicleRole() && (
+            resource.data.get("merchantId", "") == uid() ||
+            isProductSupplierOwner(resource.data.get("supplierId", ""))
+          )
+        )
+      );
+      allow write: if false;
     }
 
     match /CashLedgerEntries/{id} {
@@ -448,7 +491,7 @@ service cloud.firestore {
       return (!('push' in data) || data.push is bool) &&
         (!('sms' in data) || data.sms is bool) &&
         (!('whatsapp' in data) || data.whatsapp is bool) &&
-        (!('locale' in data) || data.locale in ["en", "te"]) &&
+        (!('locale' in data) || data.locale in ["en", "hi", "te", "kn", "ta", "mr"]) &&
         (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
@@ -469,10 +512,7 @@ service cloud.firestore {
       allow read: if signedIn() && (
         (
           resource.data.recipientId == uid() &&
-          !(role() == "vehicle" && (
-            resource.data.get("category", "") == "dispute" ||
-            resource.data.get("sourceType", "") == "merchant.delivery_dispute"
-          ))
+          !(isVehicleRole() && isDeliveryDisputeNotification(resource.data))
         ) ||
         isSupport()
       );
@@ -485,9 +525,14 @@ service cloud.firestore {
     }
 
     match /Notifications/{id} {
-      allow read: if signedIn() && resource.data.userId == uid();
-      allow update: if signedIn() && resource.data.userId == uid()
-        && onlyKeys(["read"]);
+      allow read: if signedIn() &&
+        (resource.data.get("userId", "") == uid() || resource.data.get("recipientUid", "") == uid()) &&
+        !(isVehicleRole() && isDeliveryDisputeNotification(resource.data));
+      allow update: if signedIn() &&
+        (resource.data.get("userId", "") == uid() || resource.data.get("recipientUid", "") == uid()) &&
+        !(isVehicleRole() && isDeliveryDisputeNotification(resource.data)) &&
+        onlyKeys(["read"]) &&
+        request.resource.data.read is bool;
       allow create, delete: if false;
     }
 

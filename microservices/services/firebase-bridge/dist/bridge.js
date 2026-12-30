@@ -12,12 +12,16 @@ class FirebaseBridge {
         this.defaultBucket = process.env.FIREBASE_STORAGE_BUCKET || 'logikchain-com.firebasestorage.app';
         this.stats = {
             mode: 'firebase',
+            syncContractVersion: 'v2',
             totalOutboxProcessed: 0,
             totalOutboxSucceeded: 0,
             totalOutboxFailed: 0,
             lastSyncAt: null,
             storageUrlsGenerated: 0,
             inboundEventsDispatched: 0,
+            inboundDeletesDispatched: 0,
+            reconcileRuns: 0,
+            watchedCollections: [],
         };
         const adminApp = (0, common_1.getFirebaseAdmin)();
         this.firestore = adminApp.firestore();
@@ -31,10 +35,17 @@ class FirebaseBridge {
         if (!events || events.length === 0) {
             return { syncedIds: [], failedIds: [] };
         }
+        const normalizedEvents = events.map((e) => ({
+            ...e,
+            aggregateType: e.aggregateType || e.aggregate_type || '',
+            aggregateId: e.aggregateId || e.aggregate_id || '',
+            firestoreCollection: e.firestoreCollection || e.firestore_collection || 'SyncJournal',
+            createdAt: e.createdAt || e.created_at,
+        }));
         const syncedIds = [];
         const failedIds = [];
         const batch = this.firestore.batch();
-        for (const event of events) {
+        for (const event of normalizedEvents) {
             try {
                 const collection = event.firestoreCollection || 'SyncJournal';
                 const docId = (event.aggregateId && String(event.aggregateId).trim()) || event.id;
@@ -63,8 +74,8 @@ class FirebaseBridge {
                 await batch.commit();
                 this.stats.totalOutboxSucceeded += syncedIds.length;
                 this.stats.lastSyncAt = new Date().toISOString();
-                await this.dispatchWebPushNotifications(events);
-                await this.fanOutGigScheduleNotifications(events);
+                await this.dispatchWebPushNotifications(normalizedEvents);
+                await this.fanOutGigScheduleNotifications(normalizedEvents);
             }
             catch (commitErr) {
                 common_1.logger.error({ commitErr }, 'Failed committing Firestore batch write');
@@ -221,41 +232,52 @@ class FirebaseBridge {
      * Sets up a real-time listener on Firestore
      */
     setupInboundListener(collection, targetServiceUrl, onMutateFilter) {
-        common_1.logger.info({ collection, targetServiceUrl }, 'Initializing Firestore inbound snapshot listener');
+        common_1.logger.info({ collection, targetServiceUrl }, 'Initializing Firestore inbound snapshot listener (Sync Contract v2: added/modified/removed)');
+        if (!this.stats.watchedCollections.includes(collection)) {
+            this.stats.watchedCollections.push(collection);
+        }
         const unsubscribe = this.firestore.collection(collection).onSnapshot(async (snapshot) => {
             for (const change of snapshot.docChanges()) {
-                if (change.type === 'added' || change.type === 'modified') {
-                    const data = change.doc.data();
-                    if (onMutateFilter && !onMutateFilter(data)) {
-                        continue;
+                const changeType = change.type;
+                if (changeType !== 'added' && changeType !== 'modified' && changeType !== 'removed') {
+                    continue;
+                }
+                const isDelete = changeType === 'removed';
+                const data = isDelete ? {} : (change.doc.data() || {});
+                // Never filter out deletes — removed docs have no metadata for onMutateFilter
+                if (!isDelete && onMutateFilter && !onMutateFilter(data)) {
+                    continue;
+                }
+                try {
+                    const headers = { 'Content-Type': 'application/json' };
+                    const idToken = await this.getCloudRunIdToken(targetServiceUrl);
+                    if (idToken) {
+                        headers['Authorization'] = `Bearer ${idToken}`;
                     }
-                    try {
-                        const headers = { 'Content-Type': 'application/json' };
-                        const idToken = await this.getCloudRunIdToken(targetServiceUrl);
-                        if (idToken) {
-                            headers['Authorization'] = `Bearer ${idToken}`;
+                    const response = await fetch(`${targetServiceUrl}/internal/sync-inbound`, {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify({
+                            id: change.doc.id,
+                            collection,
+                            type: changeType,
+                            data,
+                            dispatchedAt: new Date().toISOString(),
+                        }),
+                    });
+                    if (response.ok) {
+                        this.stats.inboundEventsDispatched += 1;
+                        if (isDelete) {
+                            this.stats.inboundDeletesDispatched += 1;
                         }
-                        const response = await fetch(`${targetServiceUrl}/internal/sync-inbound`, {
-                            method: 'POST',
-                            headers,
-                            body: JSON.stringify({
-                                id: change.doc.id,
-                                collection,
-                                type: change.type,
-                                data,
-                                dispatchedAt: new Date().toISOString(),
-                            }),
-                        });
-                        if (response.ok) {
-                            this.stats.inboundEventsDispatched += 1;
-                        }
-                        else {
-                            common_1.logger.warn({ status: response.status, docId: change.doc.id }, 'Microservice returned non-200 for inbound sync');
-                        }
+                        this.stats.lastSyncAt = new Date().toISOString();
                     }
-                    catch (dispatchErr) {
-                        common_1.logger.error({ dispatchErr, docId: change.doc.id }, 'Failed to dispatch inbound mutation to microservice');
+                    else {
+                        common_1.logger.warn({ status: response.status, docId: change.doc.id, changeType, collection }, 'Microservice returned non-200 for inbound sync');
                     }
+                }
+                catch (dispatchErr) {
+                    common_1.logger.error({ dispatchErr, docId: change.doc.id, changeType, collection }, 'Failed to dispatch inbound mutation to microservice');
                 }
             }
         }, (error) => {
@@ -614,6 +636,23 @@ class FirebaseBridge {
         const updates = { ...data, _updatedAt: new Date().toISOString() };
         await ref.set(updates, { merge: true });
         return { id: ref.id, ...(snap.data() || {}), ...updates };
+    }
+    async triggerReconcile(targetServiceUrl) {
+        const headers = { 'Content-Type': 'application/json' };
+        const idToken = await this.getCloudRunIdToken(targetServiceUrl);
+        if (idToken) {
+            headers['Authorization'] = `Bearer ${idToken}`;
+        }
+        const resp = await fetch(`${targetServiceUrl.replace(/\/+$/, '')}/internal/reconcile`, {
+            method: 'POST',
+            headers,
+        });
+        const body = await resp.json().catch(() => ({}));
+        if (resp.ok) {
+            this.stats.reconcileRuns += 1;
+            this.stats.lastSyncAt = new Date().toISOString();
+        }
+        return { status: resp.status, body };
     }
     async deleteDoc(collectionName, docId) {
         const ref = this.firestore.collection(collectionName).doc(docId);

@@ -14,6 +14,7 @@ import {
   X,
   Tag,
   Package,
+  Bell,
 } from "@phosphor-icons/react";
 import { WorkspaceLayout, type NavItem } from "@/ui/Layout";
 import { Badge, Button, Card, ErrorBanner, Input, Modal, Select, StatTile } from "@/ui/primitives";
@@ -46,10 +47,12 @@ const SUPPORT_NAV: NavItem[] = [
   { to: "/config", label: "Location Directory", icon: <GlobeHemisphereEast size={18} /> },
   { to: "/plans", label: "Subscription Plans", icon: <Package size={18} /> },
   { to: "/categories", label: "Inventory Categories", icon: <Tag size={18} /> },
+  { to: "/support/notifications", label: "Notifications", icon: <Bell size={18} /> },
   { to: "/audit", label: "TPAP, AML & Audit", icon: <Scales size={18} /> },
 ];
 
 export function SupportOpsPage() {
+  const { profile } = useSession();
   const { push } = useToast();
   const [users, setUsers] = useState<Array<Record<string, any>>>([]);
   const [roleRequests, setRoleRequests] = useState<Array<Record<string, any>>>([]);
@@ -167,9 +170,13 @@ export function SupportOpsPage() {
                     <Button
                       size="sm"
                       onClick={async () => {
-                        await rustApi.reviewRoleRequest(String(r.id), { decision: "approve" });
-                        await loadAll();
-                        push(`Approved role elevation for ${String(r.user_id)}!`, "success");
+                        try {
+                          await rustApi.reviewRoleRequest(String(r.id), { decision: "approve" });
+                          await loadAll();
+                          push(`Approved role elevation for ${String(r.user_id)}!`, "success");
+                        } catch (err) {
+                          push(formatAppError(err, "Approve role request").message, "error");
+                        }
                       }}
                     >
                       Approve
@@ -178,9 +185,13 @@ export function SupportOpsPage() {
                       size="sm"
                       variant="danger"
                       onClick={async () => {
-                        await rustApi.reviewRoleRequest(String(r.id), { decision: "reject" });
-                        await loadAll();
-                        push("Rejected role upgrade request.", "info");
+                        try {
+                          await rustApi.reviewRoleRequest(String(r.id), { decision: "reject" });
+                          await loadAll();
+                          push("Rejected role upgrade request.", "info");
+                        } catch (err) {
+                          push(formatAppError(err, "Reject role request").message, "error");
+                        }
                       }}
                     >
                       Reject
@@ -203,9 +214,13 @@ export function SupportOpsPage() {
               size="sm"
               variant="secondary"
               onClick={async () => {
-                const res = await rustApi.generateNpciReport();
-                setNpciReport(res.report);
-                push(`Generated NPCI compliance report ${String(res.report.reportId)}.`, "success");
+                try {
+                  const res = await rustApi.generateNpciReport();
+                  setNpciReport(res.report);
+                  push(`Generated NPCI compliance report ${String(res.report.reportId)}.`, "success");
+                } catch (err) {
+                  push(formatAppError(err, "Generate NPCI report").message, "error");
+                }
               }}
             >
               NPCI Report
@@ -233,12 +248,16 @@ export function SupportOpsPage() {
                   <Button
                     size="sm"
                     onClick={async () => {
-                      await rustApi.resolveDispute(String(d.dispute_id), {
-                        resolutionOutcome: "REFUND",
-                        resolutionNotes: "Resolved within 24h SLA by Support Desk",
-                      });
-                      await loadAll();
-                      push(`Resolved dispute ${String(d.dispute_id)} within SLA!`, "success");
+                      try {
+                        await rustApi.resolveDispute(String(d.dispute_id), {
+                          resolutionOutcome: "REFUND",
+                          resolutionNotes: "Resolved within 24h SLA by Support Desk",
+                        });
+                        await loadAll();
+                        push(`Resolved dispute ${String(d.dispute_id)} within SLA!`, "success");
+                      } catch (err) {
+                        push(formatAppError(err, "Resolve dispute").message, "error");
+                      }
                     }}
                   >
                     Resolve with Refund
@@ -261,19 +280,23 @@ export function SupportOpsPage() {
                     <div className="font-semibold text-[#141A16]">{String(u.display_name)} <span className="text-[#526058]">({String(u.role)})</span></div>
                     <div className="text-[#526058] tabular-nums">{uid} · {String(u.village_id || "vil_ongole_01")}</div>
                   </div>
-                  {uid !== "test_operator_01" && (
+                  {u.role !== "support" && uid !== profile?.id && (
                     <Button
                       size="sm"
                       variant={suspended ? "primary" : "danger"}
                       onClick={async () => {
-                        if (suspended) {
-                          await rustApi.restoreUser(uid);
-                          push(`Restored user ${uid}.`, "success");
-                        } else {
-                          await rustApi.suspendUser(uid, { reason: "Compliance freeze by Support Ops" });
-                          push(`Suspended user ${uid} (403 lockout active).`, "info");
+                        try {
+                          if (suspended) {
+                            await rustApi.restoreUser(uid);
+                            push(`Restored user ${uid}.`, "success");
+                          } else {
+                            await rustApi.suspendUser(uid, { reason: "Compliance freeze by Support Ops" });
+                            push(`Suspended user ${uid} (403 lockout active).`, "info");
+                          }
+                          await loadAll();
+                        } catch (err) {
+                          push(formatAppError(err, suspended ? "Restore user" : "Suspend user").message, "error");
                         }
-                        await loadAll();
                       }}
                     >
                       {suspended ? "Restore" : "Suspend"}
@@ -341,9 +364,13 @@ export function SupportCashPage() {
                     <Button
                       size="sm"
                       onClick={async () => {
-                        await rustApi.resolveCashDiscrepancy(String(d.discrepancy_id), { resolution: "recovered" });
-                        await loadAll();
-                        push("Discrepancy resolved — driver payout gate unlocked!", "success");
+                        try {
+                          await rustApi.resolveCashDiscrepancy(String(d.discrepancy_id), { resolution: "recovered" });
+                          await loadAll();
+                          push("Discrepancy resolved — driver payout gate unlocked!", "success");
+                        } catch (err) {
+                          push(formatAppError(err, "Resolve cash discrepancy").message, "error");
+                        }
                       }}
                     >
                       Resolve &amp; Unlock
@@ -363,9 +390,13 @@ export function SupportCashPage() {
             <Button
               size="sm"
               onClick={async () => {
-                await rustApi.runReconciliation({ periodId: "2026-12" });
-                await loadAll();
-                push("3-Way Reconciliation run completed (₹0 variance).", "success");
+                try {
+                  await rustApi.runReconciliation({ periodId: "2026-12" });
+                  await loadAll();
+                  push("3-Way Reconciliation run completed (₹0 variance).", "success");
+                } catch (err) {
+                  push(formatAppError(err, "Run reconciliation").message, "error");
+                }
               }}
             >
               Run 3-Way Recon
@@ -390,12 +421,21 @@ export function SupportCashPage() {
                     size="sm"
                     variant="secondary"
                     onClick={async () => {
-                      if (p.status === "CLOSED") {
-                        await rustApi.reopenAccountingPeriod(String(p.period_id), "Support audit reopening");
-                      } else {
-                        await rustApi.closeAccountingPeriod(String(p.period_id));
+                      try {
+                        if (p.status === "CLOSED") {
+                          await rustApi.reopenAccountingPeriod(String(p.period_id), "Support audit reopening");
+                          push(`Reopened accounting period ${String(p.period_id)}.`, "info");
+                        } else {
+                          await rustApi.closeAccountingPeriod(String(p.period_id));
+                          push(`Closed accounting period ${String(p.period_id)}.`, "success");
+                        }
+                        await loadAll();
+                      } catch (err) {
+                        push(
+                          formatAppError(err, p.status === "CLOSED" ? "Reopen period" : "Close period").message,
+                          "error",
+                        );
                       }
-                      await loadAll();
                     }}
                   >
                     {p.status === "CLOSED" ? "Reopen" : "Close Period"}
@@ -422,9 +462,13 @@ export function SupportCashPage() {
                     size="sm"
                     variant="secondary"
                     onClick={async () => {
-                      const res = await rustApi.refundPayment(String(pay.id), { amount: pay.amount, reason: "Support refund + GST credit note" });
-                      await loadAll();
-                      push(`Issued GST Credit Note ${String(res.refund.credit_note_number)}.`, "success");
+                      try {
+                        const res = await rustApi.refundPayment(String(pay.id), { amount: pay.amount, reason: "Support refund + GST credit note" });
+                        await loadAll();
+                        push(`Issued GST Credit Note ${String(res.refund.credit_note_number)}.`, "success");
+                      } catch (err) {
+                        push(formatAppError(err, "Refund payment").message, "error");
+                      }
                     }}
                   >
                     Refund &amp; Credit Note
@@ -519,6 +563,8 @@ export function SupportConfigPage() {
   const [vName, setVName] = useState("");
   const [vPin, setVPin] = useState("");
   const [vDistrict, setVDistrict] = useState("Prakasam");
+  const [vLat, setVLat] = useState("");
+  const [vLng, setVLng] = useState("");
   const vState = "Andhra Pradesh";
 
   const [importPreview, setImportPreview] = useState<{
@@ -527,6 +573,11 @@ export function SupportConfigPage() {
     counts: Record<string, number>;
   } | null>(null);
   const [importMode, setImportMode] = useState<"merge" | "sync">("merge");
+  const [syncConfirm, setSyncConfirm] = useState<{
+    deleteOps: Array<{ col: string; id: string }>;
+    upsertOps: Array<{ col: string; id: string; data: Record<string, any> }>;
+    countsByCol: Record<string, number>;
+  } | null>(null);
   const [importing, setImporting] = useState(false);
   const jsonInputRef = useRef<HTMLInputElement>(null);
 
@@ -556,6 +607,9 @@ export function SupportConfigPage() {
       const monthlyTariff = tariffs.find(
         (t) => (t.planId === id || t.plan_id === id) && (t.billingCycle === "monthly" || t.billing_cycle === "monthly"),
       );
+      const rawPrice = item.priceInr ?? item.monthly_price ?? monthlyTariff?.price ?? monthlyTariff?.amount;
+      const parsedPrice = Number(rawPrice);
+      const resolvedPrice = Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : 0;
       setEditing({
         kind,
         id,
@@ -565,7 +619,8 @@ export function SupportConfigPage() {
           description: String(item.description || ""),
           targetRole: String(item.targetRole || item.target_role || "supplier"),
           status: String(item.status || "active"),
-          monthly_price: Number(item.monthly_price ?? monthlyTariff?.price ?? monthlyTariff?.amount ?? 0),
+          priceInr: resolvedPrice,
+          monthly_price: resolvedPrice,
           maxHubs: item.maxHubs ?? "",
           maxRoutes: item.maxRoutes ?? "",
           maxGigsPerMonth: item.maxGigsPerMonth ?? "",
@@ -645,7 +700,14 @@ export function SupportConfigPage() {
       let payload: Record<string, any>;
 
       if (kind === "plan") {
-        const { featuresText, monthly_price, maxHubs, maxRoutes, maxGigsPerMonth, maxMerchants, maxDrivers, ...rest } = draft;
+        const { featuresText, priceInr, monthly_price, maxHubs, maxRoutes, maxGigsPerMonth, maxMerchants, maxDrivers, ...rest } = draft;
+        const parsedPlanPrice = Number(priceInr ?? monthly_price);
+        if (!Number.isFinite(parsedPlanPrice) || parsedPlanPrice < 0) {
+          push("Enter a valid non-negative plan price.", "error");
+          setSavingEntity(false);
+          return;
+        }
+        const normalizedPrice = parsedPlanPrice;
         const features = String(featuresText || "")
           .split(/\r?\n/)
           .map((l) => l.trim())
@@ -657,7 +719,8 @@ export function SupportConfigPage() {
           description: String(draft.description || "").trim(),
           targetRole: String(draft.targetRole || "supplier"),
           status: String(draft.status || "active"),
-          monthly_price: Number(monthly_price) || 0,
+          priceInr: normalizedPrice,
+          monthly_price: normalizedPrice,
           features,
           ...(maxHubs !== "" && maxHubs !== undefined ? { maxHubs: Number(maxHubs) } : {}),
           ...(maxRoutes !== "" && maxRoutes !== undefined ? { maxRoutes: Number(maxRoutes) } : {}),
@@ -681,13 +744,22 @@ export function SupportConfigPage() {
       }
 
       await setDoc(doc(getDb(), colMap[kind], id), payload, { merge: true });
+      let syncWarning: string | null = null;
       if (kind === "village") {
-        await rustApi.upsertVillage(id, payload).catch(() => {});
+        try {
+          await rustApi.upsertVillage(id, payload);
+        } catch (syncErr) {
+          syncWarning = formatAppError(syncErr, "Sync village to config-service").message;
+        }
       }
 
       setEditing(null);
       await loadAll();
-      push(`Saved ${kind} "${payload.name}".`, "success");
+      if (syncWarning) {
+        push(`Saved ${kind} "${payload.name}" to Firestore, but backend sync failed: ${syncWarning}`, "error");
+      } else {
+        push(`Saved ${kind} "${payload.name}".`, "success");
+      }
     } catch (err) {
       push(formatAppError(err, `Save ${kind}`).message, "error");
     } finally {
@@ -786,21 +858,39 @@ export function SupportConfigPage() {
       push("Enter village name and a valid 6-digit pincode.", "error");
       return;
     }
+    const lat = Number(vLat);
+    const lng = Number(vLng);
+    if (vLat.trim() === "" || !Number.isFinite(lat) || lat < -90 || lat > 90) {
+      push("Enter a valid latitude between -90 and 90.", "error");
+      return;
+    }
+    if (vLng.trim() === "" || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+      push("Enter a valid longitude between -180 and 180.", "error");
+      return;
+    }
     const id = `vil_${vName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
     const payload = {
       id,
       name: vName.trim(),
+      village: vName.trim(),
+      country: "India",
       pincode: vPin.trim(),
       district: vDistrict.trim() || "Prakasam",
       state: vState.trim() || "Andhra Pradesh",
+      latitude: lat,
+      longitude: lng,
       status: "active",
+      active: true,
+      isActive: true,
       updatedAt: new Date().toISOString(),
     };
     try {
       await setDoc(doc(getDb(), Col.Villages, id), payload, { merge: true });
-      await rustApi.upsertVillage(id, payload).catch(() => {});
+      await rustApi.upsertVillage(id, payload);
       setVName("");
       setVPin("");
+      setVLat("");
+      setVLng("");
       await loadAll();
       push(`Saved village ${payload.name} (${payload.pincode}) to database.`, "success");
     } catch (err) {
@@ -852,6 +942,7 @@ export function SupportConfigPage() {
         push("No Geo or Plan records found in this JSON file.", "error");
         return;
       }
+      setSyncConfirm(null);
       setImportPreview({ fileName: file.name, payload, counts });
     } catch (err) {
       push(formatAppError(err, "Parse JSON").message, "error");
@@ -904,9 +995,21 @@ export function SupportConfigPage() {
         updatedAt: new Date().toISOString(),
       };
       await setDoc(doc(getDb(), Col.Villages, id), payload, { merge: true });
-      await rustApi.upsertVillage(id, payload).catch(() => {});
+      let syncWarning: string | null = null;
+      try {
+        await rustApi.upsertVillage(id, payload);
+      } catch (syncErr) {
+        syncWarning = formatAppError(syncErr, "Sync village to config-service").message;
+      }
       await loadAll();
-      push(`Enabled serviceable village: ${cleanName} (${entry.pincode}).`, "success");
+      if (syncWarning) {
+        push(
+          `Enabled ${cleanName} (${entry.pincode}) in Firestore, but config-service sync failed (add lat/lng via Edit): ${syncWarning}`,
+          "error",
+        );
+      } else {
+        push(`Enabled serviceable village: ${cleanName} (${entry.pincode}).`, "success");
+      }
     } catch (err) {
       push(formatAppError(err, "Enable village").message, "error");
     } finally {
@@ -1031,54 +1134,20 @@ export function SupportConfigPage() {
     return Array.from(seen.values());
   }, [directoryRows, directoryQuery, dirCountry, dirState, dirDistrict]);
 
-  async function handleConfirmImport() {
-    if (!importPreview) return;
+  async function executeImportOps(
+    upsertOps: Array<{ col: string; id: string; data: Record<string, any> }>,
+    deleteOps: Array<{ col: string; id: string }>,
+  ) {
     setImporting(true);
     try {
       const db = getDb();
       const ops: Array<
         | { type: "set"; col: string; id: string; data: Record<string, any> }
         | { type: "delete"; col: string; id: string }
-      > = [];
-
-      const collections: Array<{ col: string; rows: Array<Record<string, any>> }> = [
-        { col: Col.Countries, rows: importPreview.payload.countries },
-        { col: Col.States, rows: importPreview.payload.states },
-        { col: Col.Districts, rows: importPreview.payload.districts },
-        { col: Col.Villages, rows: importPreview.payload.villages },
-        { col: Col.SubscriptionPlans, rows: importPreview.payload.subscriptionPlans },
-        { col: Col.PlanTariffs, rows: importPreview.payload.planTariffs },
+      > = [
+        ...deleteOps.map((op) => ({ type: "delete" as const, ...op })),
+        ...upsertOps.map((op) => ({ type: "set" as const, ...op })),
       ];
-
-      let deleteCount = 0;
-      if (importMode === "sync") {
-        const activeCols = collections.filter((c) => c.rows.length > 0);
-        const existingPerCol = await Promise.all(
-          activeCols.map((c) =>
-            queryDocuments<Record<string, any>>(c.col, [], 25000)
-              .then((r) => ({ col: c.col, existingIds: r.rows.map((row) => String(row.id)) }))
-              .catch(() => ({ col: c.col, existingIds: [] as string[] })),
-          ),
-        );
-        for (const { col, existingIds } of existingPerCol) {
-          const targetRows = activeCols.find((c) => c.col === col)?.rows || [];
-          const incomingIds = new Set(targetRows.map((r) => String(r.id)));
-          for (const existingId of existingIds) {
-            if (existingId && !incomingIds.has(existingId)) {
-              ops.push({ type: "delete", col, id: existingId });
-              deleteCount += 1;
-            }
-          }
-        }
-      }
-
-      let upsertCount = 0;
-      for (const { col, rows } of collections) {
-        for (const row of rows) {
-          ops.push({ type: "set", col, id: String(row.id), data: row });
-          upsertCount += 1;
-        }
-      }
 
       for (let i = 0; i < ops.length; i += 400) {
         const batch = writeBatch(db);
@@ -1093,12 +1162,13 @@ export function SupportConfigPage() {
         await batch.commit();
       }
 
+      setSyncConfirm(null);
       setImportPreview(null);
       await loadAll();
       push(
-        deleteCount > 0
-          ? `Synced ${upsertCount} records and removed ${deleteCount} missing records.`
-          : `Imported ${upsertCount} Geo & Plan records into database.`,
+        deleteOps.length > 0
+          ? `Synced ${upsertOps.length} records and removed ${deleteOps.length} missing records.`
+          : `Imported ${upsertOps.length} Geo & Plan records into database.`,
         "success",
       );
     } catch (err) {
@@ -1108,13 +1178,77 @@ export function SupportConfigPage() {
     }
   }
 
+  async function handleConfirmImport() {
+    if (!importPreview) return;
+    setImporting(true);
+    try {
+      const collections: Array<{ col: string; rows: Array<Record<string, any>> }> = [
+        { col: Col.Countries, rows: importPreview.payload.countries },
+        { col: Col.States, rows: importPreview.payload.states },
+        { col: Col.Districts, rows: importPreview.payload.districts },
+        { col: Col.Villages, rows: importPreview.payload.villages },
+        { col: Col.SubscriptionPlans, rows: importPreview.payload.subscriptionPlans },
+        { col: Col.PlanTariffs, rows: importPreview.payload.planTariffs },
+      ];
+
+      const upsertOps: Array<{ col: string; id: string; data: Record<string, any> }> = [];
+      for (const { col, rows } of collections) {
+        for (const row of rows) {
+          upsertOps.push({ col, id: String(row.id), data: row });
+        }
+      }
+
+      const deleteOps: Array<{ col: string; id: string }> = [];
+      const countsByCol: Record<string, number> = {};
+      if (importMode === "sync") {
+        const activeCols = collections.filter((c) => c.rows.length > 0);
+        const existingPerCol = await Promise.all(
+          activeCols.map(async (c) => {
+            const r = await queryDocuments<Record<string, any>>(c.col, [], 25000);
+            return { col: c.col, existingIds: r.rows.map((row) => String(row.id)) };
+          }),
+        );
+        for (const { col, existingIds } of existingPerCol) {
+          const targetRows = activeCols.find((c) => c.col === col)?.rows || [];
+          const incomingIds = new Set(targetRows.map((r) => String(r.id)));
+          let colDeletes = 0;
+          for (const existingId of existingIds) {
+            if (existingId && !incomingIds.has(existingId)) {
+              deleteOps.push({ col, id: existingId });
+              colDeletes += 1;
+            }
+          }
+          if (colDeletes > 0) {
+            countsByCol[col] = colDeletes;
+          }
+        }
+        if (deleteOps.length > 0) {
+          setSyncConfirm({ deleteOps, upsertOps, countsByCol });
+          setImporting(false);
+          return;
+        }
+      }
+
+      await executeImportOps(upsertOps, deleteOps);
+    } catch (err) {
+      push(formatAppError(err, "Prepare JSON import").message, "error");
+      setImporting(false);
+    }
+  }
+
   return (
     <WorkspaceLayout
       title="Location Directory"
       roleLabel="Support Ops"
       navItems={SUPPORT_NAV}
-      actions={
-        <div className="flex items-center gap-2">
+    >
+      {loadError && <ErrorBanner {...loadError} onRetry={() => void loadAll()} />}
+
+      <Card className="flex flex-wrap items-center justify-between gap-2 py-3">
+        <div className="text-xs font-semibold text-[#526058]">
+          Geo-hierarchy &amp; plan directory tools
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           <input
             ref={jsonInputRef}
             type="file"
@@ -1136,9 +1270,7 @@ export function SupportConfigPage() {
             Load JSON
           </Button>
         </div>
-      }
-    >
-      {loadError && <ErrorBanner {...loadError} onRetry={() => void loadAll()} />}
+      </Card>
 
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <button type="button" onClick={() => setGeoTab("countries")} className="text-left">
@@ -1170,7 +1302,10 @@ export function SupportConfigPage() {
             </div>
             <button
               type="button"
-              onClick={() => setImportPreview(null)}
+              onClick={() => {
+                setSyncConfirm(null);
+                setImportPreview(null);
+              }}
               aria-label="Cancel JSON import"
               className="rounded p-1 text-[#526058] hover:text-[#141A16]"
             >
@@ -1199,7 +1334,10 @@ export function SupportConfigPage() {
                 type="radio"
                 name="importMode"
                 checked={importMode === "merge"}
-                onChange={() => setImportMode("merge")}
+                onChange={() => {
+                  setSyncConfirm(null);
+                  setImportMode("merge");
+                }}
                 className="mt-0.5"
               />
               <div>
@@ -1218,7 +1356,10 @@ export function SupportConfigPage() {
                 type="radio"
                 name="importMode"
                 checked={importMode === "sync"}
-                onChange={() => setImportMode("sync")}
+                onChange={() => {
+                  setSyncConfirm(null);
+                  setImportMode("sync");
+                }}
                 className="mt-0.5"
               />
               <div>
@@ -1230,23 +1371,73 @@ export function SupportConfigPage() {
             </label>
           </div>
 
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant={importMode === "sync" ? "danger" : "primary"}
-              onClick={() => void handleConfirmImport()}
-              loading={importing}
-            >
-              {importing
-                ? "Applying..."
-                : importMode === "sync"
-                  ? "Sync & Remove Missing"
-                  : "Apply to Database"}
-            </Button>
-            <Button size="sm" variant="secondary" onClick={() => setImportPreview(null)} disabled={importing}>
-              Cancel
-            </Button>
-          </div>
+          {syncConfirm ? (
+            <div className="rounded-[10px] border-2 border-[#B91C1C] bg-[#FEF2F2] p-3 space-y-2.5 text-xs text-[#7F1D1D]">
+              <div className="font-bold text-[#991B1B]">
+                Confirm permanent deletion of {syncConfirm.deleteOps.length} existing{" "}
+                {syncConfirm.deleteOps.length === 1 ? "document" : "documents"}
+              </div>
+              <p>
+                Syncing this file will upsert <strong>{syncConfirm.upsertOps.length}</strong> records and{" "}
+                <strong>permanently delete {syncConfirm.deleteOps.length}</strong> records missing from the JSON:
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {Object.entries(syncConfirm.countsByCol).map(([col, count]) => (
+                  <Badge key={col} tone="danger">
+                    Delete {count} from {col}
+                  </Badge>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => void executeImportOps(syncConfirm.upsertOps, syncConfirm.deleteOps)}
+                  loading={importing}
+                >
+                  {importing
+                    ? "Deleting & Syncing..."
+                    : `Confirm Delete (${syncConfirm.deleteOps.length}) & Sync`}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setSyncConfirm(null)}
+                  disabled={importing}
+                >
+                  Back
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant={importMode === "sync" ? "danger" : "primary"}
+                onClick={() => void handleConfirmImport()}
+                loading={importing}
+              >
+                {importing
+                  ? importMode === "sync"
+                    ? "Checking deletions..."
+                    : "Applying..."
+                  : importMode === "sync"
+                    ? "Preview Deletions & Sync"
+                    : "Apply to Database"}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setSyncConfirm(null);
+                  setImportPreview(null);
+                }}
+                disabled={importing}
+              >
+                Cancel
+              </Button>
+            </div>
+          )}
         </Card>
       )}
 
@@ -1370,11 +1561,15 @@ export function SupportConfigPage() {
 
           {geoTab === "villages" && (
             <div className="space-y-4">
-              <form onSubmit={addVillage} className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-end">
-                <Input label="Village name" value={vName} onChange={(e) => setVName(e.target.value)} placeholder="Ongole Rural" className="sm:col-span-2" />
-                <Input label="Pincode" value={vPin} onChange={(e) => setVPin(e.target.value)} placeholder="523001" maxLength={6} />
+              <form onSubmit={addVillage} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 items-end">
+                <Input label="Village name" value={vName} onChange={(e) => setVName(e.target.value)} placeholder="Ongole Rural" className="lg:col-span-2" required />
+                <Input label="Pincode" value={vPin} onChange={(e) => setVPin(e.target.value)} placeholder="523001" maxLength={6} required />
                 <Input label="District" value={vDistrict} onChange={(e) => setVDistrict(e.target.value)} placeholder="Prakasam" />
-                <Button type="submit">Add Village</Button>
+                <Input label="Latitude" type="number" step="any" value={vLat} onChange={(e) => setVLat(e.target.value)} placeholder="15.5057" required />
+                <Input label="Longitude" type="number" step="any" value={vLng} onChange={(e) => setVLng(e.target.value)} placeholder="80.0499" required />
+                <div className="sm:col-span-2 lg:col-span-6 flex justify-end">
+                  <Button type="submit">Add Village</Button>
+                </div>
               </form>
 
               {villageRequests.filter((r) => r.status === "pending_support_review").length > 0 && (
@@ -1389,9 +1584,13 @@ export function SupportConfigPage() {
                           <Button
                             size="sm"
                             onClick={async () => {
-                              await rustApi.approveVillageRequest(String(r.id));
-                              await loadAll();
-                              push(`Approved village ${String(r.name)}!`, "success");
+                              try {
+                                await rustApi.approveVillageRequest(String(r.id));
+                                await loadAll();
+                                push(`Approved village ${String(r.name)}!`, "success");
+                              } catch (err) {
+                                push(formatAppError(err, "Approve village request").message, "error");
+                              }
                             }}
                           >
                             Approve
@@ -1400,8 +1599,13 @@ export function SupportConfigPage() {
                             size="sm"
                             variant="danger"
                             onClick={async () => {
-                              await rustApi.rejectVillageRequest(String(r.id), { rejectionReason: "Outside hub radius" });
-                              await loadAll();
+                              try {
+                                await rustApi.rejectVillageRequest(String(r.id), { rejectionReason: "Outside hub radius" });
+                                await loadAll();
+                                push(`Rejected village request ${String(r.name)}.`, "info");
+                              } catch (err) {
+                                push(formatAppError(err, "Reject village request").message, "error");
+                              }
                             }}
                           >
                             Reject
@@ -1596,7 +1800,13 @@ export function SupportConfigPage() {
                     <option value="vehicle">Vehicle / Driver</option>
                     <option value="buyer">Buyer</option>
                   </Select>
-                  <Input label="Monthly price (INR)" type="number" min={0} value={String(editing.draft.monthly_price ?? 0)} onChange={(e) => updateDraft({ monthly_price: e.target.value })} />
+                  <Input
+                    label="Monthly price (INR)"
+                    type="number"
+                    min={0}
+                    value={String(editing.draft.priceInr ?? editing.draft.monthly_price ?? 0)}
+                    onChange={(e) => updateDraft({ priceInr: e.target.value, monthly_price: e.target.value })}
+                  />
                   <Select label="Status" value={String(editing.draft.status || "active")} onChange={(e) => updateDraft({ status: e.target.value })}>
                     <option value="active">Active</option>
                     <option value="inactive">Inactive</option>
@@ -1895,7 +2105,7 @@ export function SupportAuditPage() {
 
         <Card className="space-y-3">
           <h2 className="text-base font-bold text-[#141A16]">Real-Time AML Velocity Scanner (UC-15)</h2>
-          <form onSubmit={handleAmlScan} className="grid grid-cols-3 gap-2 items-end">
+          <form onSubmit={handleAmlScan} className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
             <Input label="User ID" value={amlUid} onChange={(e) => setAmlUid(e.target.value)} />
             <Input label="Amount (₹)" type="number" value={amlAmount} onChange={(e) => setAmlAmount(e.target.value)} />
             <Button type="submit" variant="secondary">Scan Risk</Button>
@@ -1924,14 +2134,18 @@ export function SupportAuditPage() {
         </div>
 
         <div className="divide-y divide-[#E2E6E1]">
-          {logs.slice(0, 10).map((log) => (
-            <div key={String(log.id)} className="py-2.5 flex items-center justify-between text-xs">
-              <div>
-                <strong className="font-mono text-[#141A16]">{String(log.action)}</strong> · {String(log.actor_id)} ({String(log.entity)})
+          {logs.slice(0, 10).map((log) => {
+            const actor = log.actorId ?? log.actorUid ?? log.actor_id ?? "system";
+            const timestamp = log.createdAt ?? log.created_at ?? "—";
+            return (
+              <div key={String(log.id)} className="py-2.5 flex flex-wrap items-center justify-between gap-1 text-xs">
+                <div>
+                  <strong className="font-mono text-[#141A16]">{String(log.action ?? "—")}</strong> · {String(actor)} ({String(log.entity ?? "platform")})
+                </div>
+                <span className="text-[#526058] tabular-nums">{String(timestamp)}</span>
               </div>
-              <span className="text-[#526058] tabular-nums">{String(log.created_at)}</span>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </Card>
     </WorkspaceLayout>
@@ -1983,6 +2197,12 @@ export function SupportUsersPage() {
   const [savingPartner, setSavingPartner] = useState(false);
   const [activeSupplier, setActiveSupplier] = useState<{ supplierId: string; user: Record<string, any> } | null>(null);
   const [activeAccount, setActiveAccount] = useState<Record<string, any> | null>(null);
+  const [reasonAction, setReasonAction] = useState<{
+    kind: "reject" | "suspend" | "restore" | "unlock_otp";
+    user: Record<string, any>;
+    reason: string;
+    error: string | null;
+  } | null>(null);
 
   const recordSupportAudit = useCallback(
     async (entry: {
@@ -2095,45 +2315,56 @@ export function SupportUsersPage() {
     }
   }
 
-  async function handleRejectUser(u: Record<string, any>) {
+  function handleRejectUser(u: Record<string, any>) {
     const uid = String(u.user_id || "");
     if (!uid) return;
-    const reason = window.prompt("Enter mandatory rejection reason:", "")?.trim();
-    if (!reason) {
-      push("Rejection reason is required.", "error");
-      return;
-    }
-    setBusyUid(uid);
-    try {
-      await rustApi.rejectUser(uid, { reason });
-      await recordSupportAudit({
-        action: "REJECT_USER",
-        subjectId: uid,
-        targetRole: String(u.role || "supplier"),
-        before: { status: u.status },
-        after: { status: "rejected", rejectionReason: reason },
-        details: `${reason} (${u.display_name || uid})`,
-      });
-      push(`Rejected ${u.display_name || uid}.`, "info");
-      await loadUsers();
-    } catch (err) {
-      push(formatAppError(err, "Reject account").message, "error");
-    } finally {
-      setBusyUid(null);
-    }
+    setReasonAction({ kind: "reject", user: u, reason: "", error: null });
   }
 
-  async function toggleSuspension(u: Record<string, any>) {
+  function toggleSuspension(u: Record<string, any>) {
     const uid = String(u.user_id || "");
     if (!uid) return;
+    setReasonAction({
+      kind: u.status === "suspended" ? "restore" : "suspend",
+      user: u,
+      reason: "",
+      error: null,
+    });
+  }
+
+  function openUnlockOtp(u: Record<string, any>) {
+    const uid = String(u.user_id || "");
+    if (!uid) return;
+    setReasonAction({ kind: "unlock_otp", user: u, reason: "", error: null });
+  }
+
+  async function handleConfirmReasonAction(e: FormEvent) {
+    e.preventDefault();
+    if (!reasonAction) return;
+    const { kind, user: u } = reasonAction;
+    const uid = String(u.user_id || "");
+    const reason = reasonAction.reason.trim();
+    if (!uid) return;
+    if (!reason) {
+      setReasonAction((prev) => (prev ? { ...prev, error: "A non-empty audit reason is required." } : null));
+      return;
+    }
+
     setBusyUid(uid);
+    setReasonAction((prev) => (prev ? { ...prev, error: null } : null));
     try {
-      if (u.status === "suspended") {
-        const reason = window.prompt("Enter reason for restoring this account:", "Restored by Support Ops")?.trim();
-        if (!reason) {
-          setBusyUid(null);
-          return;
-        }
+      if (kind === "reject") {
+        await rustApi.rejectUser(uid, { reason });
+        await recordSupportAudit({
+          action: "REJECT_USER",
+          subjectId: uid,
+          targetRole: String(u.role || "supplier"),
+          before: { status: u.status },
+          after: { status: "rejected", rejectionReason: reason },
+          details: `${reason} (${u.display_name || uid})`,
+        });
+        push(`Rejected ${u.display_name || uid}.`, "info");
+      } else if (kind === "restore") {
         await rustApi.restoreUser(uid, { reason });
         await recordSupportAudit({
           action: "RESTORE_USER",
@@ -2144,13 +2375,7 @@ export function SupportUsersPage() {
           details: `${reason} (${u.display_name || uid})`,
         });
         push(`Restored user ${u.display_name || uid}.`, "success");
-      } else {
-        const reason = window.prompt("Enter mandatory suspension reason:", "Suspended by Support Ops")?.trim();
-        if (!reason) {
-          push("Suspension reason is required.", "error");
-          setBusyUid(null);
-          return;
-        }
+      } else if (kind === "suspend") {
         await rustApi.suspendUser(uid, { reason });
         await recordSupportAudit({
           action: "SUSPEND_USER",
@@ -2161,10 +2386,31 @@ export function SupportUsersPage() {
           details: `${reason} (${u.display_name || uid})`,
         });
         push(`Suspended user ${u.display_name || uid}.`, "info");
+      } else if (kind === "unlock_otp") {
+        await rustApi.supportUnlockOtp(uid, { reason });
+        await recordSupportAudit({
+          action: "UNLOCK_OTP",
+          subjectId: uid,
+          targetRole: String(u.role || "buyer"),
+          after: { otpLocked: false },
+          details: `${reason} (${u.display_name || uid})`,
+        });
+        push(`Unlocked OTP lockout for ${u.display_name || uid}.`, "success");
       }
+      setReasonAction(null);
       await loadUsers();
     } catch (err) {
-      push(formatAppError(err, "Update user status").message, "error");
+      const label =
+        kind === "reject"
+          ? "Reject account"
+          : kind === "restore"
+            ? "Restore account"
+            : kind === "suspend"
+              ? "Suspend account"
+              : "Unlock OTP";
+      const message = formatAppError(err, label).message;
+      setReasonAction((prev) => (prev ? { ...prev, error: message } : null));
+      push(message, "error");
     } finally {
       setBusyUid(null);
     }
@@ -2721,7 +2967,7 @@ export function SupportUsersPage() {
                           size="sm"
                           variant="danger"
                           loading={busyUid === uid}
-                          onClick={() => void handleRejectUser(u)}
+                          onClick={() => handleRejectUser(u)}
                         >
                           Reject
                         </Button>
@@ -2767,12 +3013,20 @@ export function SupportUsersPage() {
                         >
                           Edit
                         </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          loading={busyUid === uid}
+                          onClick={() => openUnlockOtp(u)}
+                        >
+                          Unlock OTP
+                        </Button>
                         {!isPending && (
                           <Button
                             size="sm"
                             variant={isSuspended ? "secondary" : "danger"}
                             loading={busyUid === uid}
-                            onClick={() => void toggleSuspension(u)}
+                            onClick={() => toggleSuspension(u)}
                           >
                             {isSuspended ? "Restore" : "Suspend"}
                           </Button>
@@ -2788,6 +3042,90 @@ export function SupportUsersPage() {
       </Card>
         </>
       )}
+
+      <Modal
+        open={Boolean(reasonAction)}
+        title={
+          reasonAction?.kind === "reject"
+            ? "Reject User Account"
+            : reasonAction?.kind === "restore"
+              ? "Restore User Account"
+              : reasonAction?.kind === "suspend"
+                ? "Suspend User Account"
+                : "Unlock OTP Lockout"
+        }
+        subtitle={
+          reasonAction
+            ? `${String(reasonAction.user.display_name || reasonAction.user.user_id || "")} (${String(reasonAction.user.user_id || "")})`
+            : undefined
+        }
+        onClose={() => {
+          if (!busyUid) setReasonAction(null);
+        }}
+      >
+        {reasonAction && (
+          <form onSubmit={handleConfirmReasonAction} className="space-y-4">
+            <p className="text-xs text-[#526058]">
+              {reasonAction.kind === "reject"
+                ? "Provide a mandatory audit reason before rejecting this pending account."
+                : reasonAction.kind === "restore"
+                  ? "Provide a mandatory audit reason before restoring access to this suspended account."
+                  : reasonAction.kind === "suspend"
+                    ? "Provide a mandatory audit reason. Suspended users are immediately blocked with HTTP 403."
+                    : "Provide a mandatory audit reason before clearing failed OTP attempts and throttle lock."}
+            </p>
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-[#141A16]">Audit reason *</span>
+              <textarea
+                rows={3}
+                required
+                value={reasonAction.reason}
+                onChange={(e) => setReasonAction({ ...reasonAction, reason: e.target.value, error: null })}
+                placeholder={
+                  reasonAction.kind === "reject"
+                    ? "e.g. Invalid GSTIN or incomplete KYC documents"
+                    : reasonAction.kind === "restore"
+                      ? "e.g. Verification completed by Support Desk"
+                      : reasonAction.kind === "suspend"
+                        ? "e.g. Compliance freeze pending review"
+                        : "e.g. Verified caller identity via support ticket"
+                }
+                className="w-full rounded-[10px] border border-[#CBD2C9] bg-white px-3 py-2 text-sm text-[#141A16] focus:border-[#007CB8] focus:outline-none"
+              />
+            </label>
+            {reasonAction.error && (
+              <div className="rounded-[8px] border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]" role="alert">
+                {reasonAction.error}
+              </div>
+            )}
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
+              <Button
+                type="button"
+                variant="secondary"
+                className="min-h-[44px]"
+                onClick={() => setReasonAction(null)}
+                disabled={Boolean(busyUid)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant={reasonAction.kind === "reject" || reasonAction.kind === "suspend" ? "danger" : "primary"}
+                className="min-h-[44px]"
+                loading={busyUid === String(reasonAction.user.user_id || "")}
+              >
+                {reasonAction.kind === "reject"
+                  ? "Confirm Reject"
+                  : reasonAction.kind === "restore"
+                    ? "Confirm Restore"
+                    : reasonAction.kind === "suspend"
+                      ? "Confirm Suspend"
+                      : "Confirm Unlock OTP"}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       <Modal
         open={Boolean(editPartner)}
@@ -3129,12 +3467,17 @@ export function SupportPlansPage() {
   async function handleSavePlan(e: FormEvent) {
     e.preventDefault();
     if (!editPlan || !editPlan.name.trim()) return;
+    const parsedPrice = Number(editPlan.priceInr);
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      push("Enter a valid non-negative price.", "error");
+      return;
+    }
     setSaving(true);
     try {
       await supportApi.upsertSubscriptionPlan(editPlan.planId, {
         name: editPlan.name.trim(),
         targetRole: editPlan.targetRole,
-        priceInr: Number(editPlan.priceInr) || 0,
+        priceInr: parsedPrice,
         billingCycle: editPlan.billingCycle,
         reason: editPlan.reason.trim() || "Support plan update",
       });
@@ -3159,7 +3502,9 @@ export function SupportPlansPage() {
               const monthlyTariff = tariffs.find(
                 (t) => (t.planId === pid || t.plan_id === pid) && (t.billingCycle === "monthly" || t.billing_cycle === "monthly"),
               );
-              const price = Number(p.monthly_price ?? p.priceInr ?? monthlyTariff?.price ?? monthlyTariff?.amount ?? 0);
+              const rawPrice = p.priceInr ?? p.monthly_price ?? monthlyTariff?.price ?? monthlyTariff?.amount;
+              const parsedPrice = Number(rawPrice);
+              const price = Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : 0;
               return (
                 <div key={pid} className="py-3 flex items-start justify-between gap-3 text-sm">
                   <div className="space-y-0.5">
@@ -3406,7 +3751,7 @@ export function SupportCategoriesPage() {
               Support-controlled product categories selectable by suppliers in Add SKU to Warehouse Inventory.
             </p>
           </div>
-          <form onSubmit={handleSaveCategory} className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+          <form onSubmit={handleSaveCategory} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end">
             <Input label="Category Name" value={catName} onChange={(e) => setCatName(e.target.value)} placeholder="e.g. Agri Inputs" required />
             <Input label="Default GST (%)" type="number" value={catGst} onChange={(e) => setCatGst(e.target.value)} />
             <Input label="Reason" value={catReason} onChange={(e) => setCatReason(e.target.value)} placeholder="Catalog expansion" />
@@ -3440,7 +3785,7 @@ export function SupportCategoriesPage() {
               Support-controlled measurement units for Weight (g, kg, qtl), Volume (mL, L, gal), and Length/Dimensions (mm, cm, in, m, ft).
             </p>
           </div>
-          <form onSubmit={handleSaveUnit} className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
+          <form onSubmit={handleSaveUnit} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 items-end">
             <Select label="Measurement Type" value={unitType} onChange={(e) => setUnitType(e.target.value as "weight" | "volume" | "length")}>
               <option value="weight">Weight (base: kg)</option>
               <option value="volume">Volume (base: L)</option>

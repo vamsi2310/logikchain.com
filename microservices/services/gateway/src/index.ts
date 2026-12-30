@@ -66,6 +66,8 @@ app.use(
       'X-Client-Platform',
       'X-Client-Version',
       'X-Correlation-Id',
+      'X-Geofence-Telemetry',
+      'x-geofence-telemetry',
       'X-Supplier-Context',
       'X-User-Role',
       'X-User-Uid',
@@ -94,7 +96,7 @@ app.use((req, res, next) => {
 
 // FEAT-10.04 Support-as-Supplier Proxy Middleware
 function supplierProxyMiddleware(req: any, res: any, next: any) {
-  const userRole = req.user?.role || req.headers['x-user-role'];
+  const userRole = req.user?.role;
   const supplierContext = req.headers['x-supplier-context'];
   const path = req.originalUrl || req.url;
 
@@ -491,8 +493,18 @@ function proxyFor(targetUrl: string, _pathPrefix: string) {
   };
 }
 
+const requireApprovedSupport = (req: any, res: any, next: any) => {
+  const status = req.user?.status;
+  if (req.user?.role !== 'support' || (status && status !== 'approved' && status !== 'active')) {
+    return res.status(403).json({
+      error: { code: 'SUPPORT_ROLE_REQUIRED', message: 'Approved support role required.' },
+    });
+  }
+  return next();
+};
+
 // Trigger manual outbox sync on a specific downstream microservice
-app.post('/health/services/:id/sync', async (req, res) => {
+app.post('/health/services/:id/sync', appCheckMiddleware, authMiddleware(['support']), requireApprovedSupport, async (req, res) => {
   const id = req.params.id as keyof typeof SERVICE_TARGETS;
   const target = SERVICE_TARGETS[id];
   if (!target) {
@@ -513,7 +525,7 @@ app.post('/health/services/:id/sync', async (req, res) => {
 });
 
 // Trigger on-demand Sync Contract v2 Firestore -> SQLite reconcile on a microservice
-app.post('/health/services/:id/reconcile', async (req, res) => {
+app.post('/health/services/:id/reconcile', appCheckMiddleware, authMiddleware(['support']), requireApprovedSupport, async (req, res) => {
   const id = req.params.id as keyof typeof SERVICE_TARGETS;
   const target = SERVICE_TARGETS[id];
   if (!target) {
@@ -538,8 +550,12 @@ app.use('/api/v1/payments/webhook', proxyFor(SERVICE_TARGETS.payments, '/api/v1/
 app.use('/v1/webhooks/gateway', proxyFor(SERVICE_TARGETS.payments, '/v1'));
 app.use('/v1/webhooks/payout-settlement', proxyFor(SERVICE_TARGETS.payouts, '/v1'));
 app.use('/api/v1/social/webhook', proxyFor(SERVICE_TARGETS.socialConnect, '/api/v1/social'));
-app.use('/api/v1/config/catalog', proxyFor(SERVICE_TARGETS.config, '/api/v1/config'));
-app.use('/v1/config/catalog', proxyFor(SERVICE_TARGETS.config, '/v1/config'));
+app.get(['/api/v1/config/catalog', '/api/v1/config/catalog/*'], proxyFor(SERVICE_TARGETS.config, '/api/v1/config'));
+app.get(['/v1/config/catalog', '/v1/config/catalog/*'], proxyFor(SERVICE_TARGETS.config, '/v1/config'));
+app.get(['/api/v1/config/categories', '/api/v1/config/categories/*'], proxyFor(SERVICE_TARGETS.config, '/api/v1/config'));
+app.get(['/v1/config/categories', '/v1/config/categories/*'], proxyFor(SERVICE_TARGETS.config, '/v1/config'));
+app.get(['/api/v1/config/units', '/api/v1/config/units/*'], proxyFor(SERVICE_TARGETS.config, '/api/v1/config'));
+app.get(['/v1/config/units', '/v1/config/units/*'], proxyFor(SERVICE_TARGETS.config, '/v1/config'));
 app.use('/v1/config/hierarchy', proxyFor(SERVICE_TARGETS.config, '/v1/config'));
 app.get('/api/v1/config/plans', proxyFor(SERVICE_TARGETS.config, '/api/v1/config'));
 app.get('/v1/config/plans', proxyFor(SERVICE_TARGETS.config, '/v1/config'));
@@ -570,6 +586,8 @@ app.use('/v1/me', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'
 // Orders Service (:4002)
 app.use('/api/v1/orders', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/api/v1/orders'));
 app.use('/v1/orders', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/v1'));
+app.use('/api/v1/delivery-submissions', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/api/v1/delivery-submissions'));
+app.use('/v1/delivery-submissions', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/v1'));
 app.use('/api/v1/merchant-orders', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/api/v1/merchant-orders'));
 app.use('/v1/merchant-orders', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/v1'));
 app.use('/v1/merchant/wholesale-orders', protectedMiddlewares, proxyFor(SERVICE_TARGETS.orders, '/v1'));
@@ -708,6 +726,9 @@ app.get('/v1/public/stats', async (_req: any, res: any) => {
 // Support Portal Unified Entity Search & Financial Queue (002-support-agent-portal)
 app.use('/v1/inventory', protectedMiddlewares, proxyFor(SERVICE_TARGETS.pamphlet, '/v1'));
 app.use('/v1/shops', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
+app.use('/v1/vehicles', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
+app.use('/api/v1/support/users', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/api/v1/support/users'));
+app.use('/v1/support/users', protectedMiddlewares, proxyFor(SERVICE_TARGETS.identity, '/v1'));
 app.use('/v1/support/financial-queue', protectedMiddlewares, proxyFor(SERVICE_TARGETS.payouts, '/v1'));
 app.get('/v1/support/entities/:type', ...protectedMiddlewares, async (req: any, res: any) => {
   if (req.user?.role !== 'support' || (req.user?.status && req.user.status !== 'approved')) {
@@ -775,6 +796,8 @@ app.use('/v1/governance', protectedMiddlewares, proxyFor(SERVICE_TARGETS.governa
 app.use('/v1/ops', protectedMiddlewares, proxyFor(SERVICE_TARGETS.governance, '/v1'));
 
 // Social Connect Service (:4012)
+app.use('/api/v1/support/notifications', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/api/v1/support/notifications'));
+app.use('/v1/support/notifications', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/v1'));
 app.use('/api/v1/social', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/api/v1/social'));
 app.use('/v1/social', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/v1'));
 app.use('/api/v1/interaction', protectedMiddlewares, proxyFor(SERVICE_TARGETS.socialConnect, '/api/v1/interaction'));

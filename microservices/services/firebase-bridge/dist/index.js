@@ -58,11 +58,29 @@ const port = process.env.PORT || 4050;
 const bridge = new bridge_1.FirebaseBridge();
 // Inbound listeners can be activated via environment flag
 if (process.env.ENABLE_INBOUND_LISTENERS === 'true') {
+    const identityServiceUrl = process.env.IDENTITY_SERVICE_URL || 'http://identity-service:4001';
     const ordersServiceUrl = process.env.ORDERS_SERVICE_URL || 'http://orders-service:4002';
     const gigsServiceUrl = process.env.GIGS_SERVICE_URL || 'http://gigs-service:4003';
-    // Listen to mobile offline outbox collections
-    bridge.setupInboundListener('Orders', ordersServiceUrl, (data) => data._clientSource === 'mobile_offline');
-    bridge.setupInboundListener('Gigs', gigsServiceUrl, (data) => data._clientSource === 'mobile_offline');
+    const pamphletServiceUrl = process.env.PAMPHLET_SERVICE_URL || 'http://pamphlet-service:4004';
+    const paymentsServiceUrl = process.env.PAYMENTS_SERVICE_URL || 'http://payments-service:4005';
+    const payoutsServiceUrl = process.env.PAYOUTS_SERVICE_URL || 'http://payouts-service:4006';
+    const cashServiceUrl = process.env.CASH_SERVICE_URL || 'http://cash-service:4007';
+    const creditServiceUrl = process.env.CREDIT_SERVICE_URL || 'http://credit-service:4008';
+    const financeServiceUrl = process.env.FINANCE_SERVICE_URL || 'http://finance-service:4009';
+    const governanceServiceUrl = process.env.GOVERNANCE_SERVICE_URL || 'http://governance-service:4011';
+    // Listen to Firestore changes (Sync Contract v2: added/modified skip self-echo; removed always propagates)
+    bridge.setupInboundListener('UserProfiles', identityServiceUrl, (data) => data._sourceService !== 'identity-service');
+    bridge.setupInboundListener('Orders', ordersServiceUrl, (data) => data._sourceService !== 'orders-service');
+    bridge.setupInboundListener('Gigs', gigsServiceUrl, (data) => data._sourceService !== 'gigs-service');
+    bridge.setupInboundListener('Routes', gigsServiceUrl, (data) => data._sourceService !== 'gigs-service');
+    bridge.setupInboundListener('Pamphlets', pamphletServiceUrl, (data) => data._sourceService !== 'pamphlet-service');
+    bridge.setupInboundListener('Products', pamphletServiceUrl, (data) => data._sourceService !== 'pamphlet-service');
+    bridge.setupInboundListener('Payments', paymentsServiceUrl, (data) => data._sourceService !== 'payments-service');
+    bridge.setupInboundListener('Payouts', payoutsServiceUrl, (data) => data._sourceService !== 'payouts-service');
+    bridge.setupInboundListener('CashEntries', cashServiceUrl, (data) => data._sourceService !== 'cash-service');
+    bridge.setupInboundListener('CreditLines', creditServiceUrl, (data) => data._sourceService !== 'credit-service');
+    bridge.setupInboundListener('JournalEntries', financeServiceUrl, (data) => data._sourceService !== 'finance-service');
+    bridge.setupInboundListener('AuditLogEntries', governanceServiceUrl, (data) => data._sourceService !== 'governance-service');
 }
 // Health check endpoint
 app.get('/health', (req, res) => {
@@ -80,6 +98,23 @@ app.get('/sync/status', (req, res) => {
         stats: bridge.getStats(),
         timestamp: new Date().toISOString(),
     });
+});
+/**
+ * Triggers Sync Contract v2 Firestore -> SQLite reconciliation on a microservice
+ */
+app.post('/v1/bridge/reconcile', async (req, res) => {
+    try {
+        const targetUrl = typeof req.body?.targetUrl === 'string' ? req.body.targetUrl.trim() : '';
+        if (!targetUrl) {
+            return res.status(400).json({ error: 'targetUrl is required' });
+        }
+        const result = await bridge.triggerReconcile(targetUrl);
+        return res.status(result.status).json(result.body);
+    }
+    catch (err) {
+        common_1.logger.error({ err }, 'Error triggering microservice reconcile');
+        return res.status(502).json({ error: err.message || 'Failed to trigger reconcile' });
+    }
 });
 /**
  * Ingests transactional outbox batches streamed from Rust or TS microservices
@@ -197,13 +232,70 @@ app.get('/v1/bridge/identity/users/:uid', async (req, res) => {
         return res.status(500).json({ error: err.message || 'Failed to fetch user' });
     }
 });
+const ALLOWED_USER_STATUSES = new Set([
+    'pending',
+    'approved',
+    'active',
+    'suspended',
+    'rejected',
+    'inactive',
+]);
 /**
  * Updates mutable user profile fields in Firestore UserProfiles
  */
 app.patch('/v1/bridge/identity/users/:uid', async (req, res) => {
     try {
         const uid = String(req.params.uid);
-        const user = await bridge.updateIdentityUser(uid, req.body || {});
+        const rawBody = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+            ? { ...req.body }
+            : {};
+        if ('status' in rawBody) {
+            if (rawBody.status === undefined || rawBody.status === null) {
+                delete rawBody.status;
+            }
+            else if (typeof rawBody.status !== 'string') {
+                return res.status(400).json({
+                    error: { code: 'INVALID_STATUS', message: 'status must be a string.' },
+                });
+            }
+            else {
+                const trimmedStatus = rawBody.status.trim().toLowerCase();
+                if (!trimmedStatus) {
+                    delete rawBody.status;
+                }
+                else if (!ALLOWED_USER_STATUSES.has(trimmedStatus)) {
+                    return res.status(400).json({
+                        error: {
+                            code: 'INVALID_STATUS',
+                            message: `Invalid user status '${rawBody.status}'. Allowed values: ${Array.from(ALLOWED_USER_STATUSES).join(', ')}.`,
+                        },
+                    });
+                }
+                else {
+                    const isExplicitSupport = typeof rawBody.role === 'string' && rawBody.role.trim().toLowerCase() === 'support';
+                    rawBody.status = trimmedStatus === 'active' && !isExplicitSupport ? 'approved' : trimmedStatus;
+                }
+            }
+        }
+        // Prevent stale/raw phone_number or phoneNumber from overriding or being used when phone is supplied.
+        if ('phone' in rawBody) {
+            delete rawBody.phone_number;
+            delete rawBody.phoneNumber;
+            if (rawBody.phone === undefined ||
+                rawBody.phone === null ||
+                (typeof rawBody.phone === 'string' && !rawBody.phone.trim())) {
+                delete rawBody.phone;
+            }
+        }
+        else if ('phoneNumber' in rawBody) {
+            delete rawBody.phone_number;
+            if (rawBody.phoneNumber === undefined ||
+                rawBody.phoneNumber === null ||
+                (typeof rawBody.phoneNumber === 'string' && !rawBody.phoneNumber.trim())) {
+                delete rawBody.phoneNumber;
+            }
+        }
+        const user = await bridge.updateIdentityUser(uid, rawBody);
         if (!user) {
             return res.status(404).json({ error: 'User not found in Firebase' });
         }

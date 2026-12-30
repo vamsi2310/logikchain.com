@@ -47,7 +47,7 @@ if (process.env.ENABLE_INBOUND_LISTENERS === 'true') {
   bridge.setupInboundListener('CashEntries', cashServiceUrl, (data) => data._sourceService !== 'cash-service');
   bridge.setupInboundListener('CreditLines', creditServiceUrl, (data) => data._sourceService !== 'credit-service');
   bridge.setupInboundListener('JournalEntries', financeServiceUrl, (data) => data._sourceService !== 'finance-service');
-  bridge.setupInboundListener('AuditLogs', governanceServiceUrl, (data) => data._sourceService !== 'governance-service');
+  bridge.setupInboundListener('AuditLogEntries', governanceServiceUrl, (data) => data._sourceService !== 'governance-service');
 }
 
 // Health check endpoint
@@ -205,13 +205,75 @@ app.get('/v1/bridge/identity/users/:uid', async (req: Request, res: Response) =>
   }
 });
 
+const ALLOWED_USER_STATUSES = new Set([
+  'pending',
+  'approved',
+  'active',
+  'suspended',
+  'rejected',
+  'inactive',
+]);
+
 /**
  * Updates mutable user profile fields in Firestore UserProfiles
  */
 app.patch('/v1/bridge/identity/users/:uid', async (req: Request, res: Response) => {
   try {
     const uid = String(req.params.uid);
-    const user = await bridge.updateIdentityUser(uid, req.body || {});
+    const rawBody: Record<string, unknown> =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? { ...(req.body as Record<string, unknown>) }
+        : {};
+
+    if ('status' in rawBody) {
+      if (rawBody.status === undefined || rawBody.status === null) {
+        delete rawBody.status;
+      } else if (typeof rawBody.status !== 'string') {
+        return res.status(400).json({
+          error: { code: 'INVALID_STATUS', message: 'status must be a string.' },
+        });
+      } else {
+        const trimmedStatus = rawBody.status.trim().toLowerCase();
+        if (!trimmedStatus) {
+          delete rawBody.status;
+        } else if (!ALLOWED_USER_STATUSES.has(trimmedStatus)) {
+          return res.status(400).json({
+            error: {
+              code: 'INVALID_STATUS',
+              message: `Invalid user status '${rawBody.status}'. Allowed values: ${Array.from(ALLOWED_USER_STATUSES).join(', ')}.`,
+            },
+          });
+        } else {
+          const isExplicitSupport =
+            typeof rawBody.role === 'string' && rawBody.role.trim().toLowerCase() === 'support';
+          rawBody.status = trimmedStatus === 'active' && !isExplicitSupport ? 'approved' : trimmedStatus;
+        }
+      }
+    }
+
+    // Prevent stale/raw phone_number or phoneNumber from overriding or being used when phone is supplied.
+    if ('phone' in rawBody) {
+      delete rawBody.phone_number;
+      delete rawBody.phoneNumber;
+      if (
+        rawBody.phone === undefined ||
+        rawBody.phone === null ||
+        (typeof rawBody.phone === 'string' && !rawBody.phone.trim())
+      ) {
+        delete rawBody.phone;
+      }
+    } else if ('phoneNumber' in rawBody) {
+      delete rawBody.phone_number;
+      if (
+        rawBody.phoneNumber === undefined ||
+        rawBody.phoneNumber === null ||
+        (typeof rawBody.phoneNumber === 'string' && !rawBody.phoneNumber.trim())
+      ) {
+        delete rawBody.phoneNumber;
+      }
+    }
+
+    const user = await bridge.updateIdentityUser(uid, rawBody);
     if (!user) {
       return res.status(404).json({ error: 'User not found in Firebase' });
     }

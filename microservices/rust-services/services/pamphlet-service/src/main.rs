@@ -38,11 +38,48 @@ struct InboundSyncRequest {
 }
 
 
-async fn handle_list_pamphlets(State(state): State<AppState>) -> Result<impl IntoResponse, StatusCode> {
-    let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let mut stmt = conn.prepare("SELECT id, title, content, language, audio_url, village_id, status, created_at, sku_allocations_json FROM pamphlets LIMIT 50")
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let items: Vec<serde_json::Value> = stmt.query_map([], |row| {
+async fn handle_list_pamphlets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ProductQuery>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let caller_role = headers.get("x-user-role").and_then(|h| h.to_str().ok()).unwrap_or("").trim();
+    let requested_supplier_id = query
+        .supplier_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let effective_supplier_filter: Option<String> = if caller_role == "supplier" {
+        let session = require_supplier_session(
+            headers.get("x-user-uid").and_then(|h| h.to_str().ok()),
+            headers.get("x-user-role").and_then(|h| h.to_str().ok()),
+            headers.get("x-user-status").and_then(|h| h.to_str().ok()),
+            headers
+                .get("x-supplier-id")
+                .or_else(|| headers.get("x-supplier-context"))
+                .and_then(|h| h.to_str().ok()),
+            headers.get("x-correlation-id").and_then(|h| h.to_str().ok()),
+        )
+        .map_err(|e| {
+            let code = StatusCode::from_u16(e.status_code).unwrap_or(StatusCode::FORBIDDEN);
+            (code, Json(json!({ "error": { "code": e.code, "message": e.message } })))
+        })?;
+        if let Some(req_sid) = requested_supplier_id {
+            ensure_supplier_scope(&session, req_sid).map_err(|e| {
+                let code = StatusCode::from_u16(e.status_code).unwrap_or(StatusCode::FORBIDDEN);
+                (code, Json(json!({ "error": { "code": e.code, "message": e.message } })))
+            })?;
+        }
+        Some(session.supplier_id)
+    } else {
+        requested_supplier_id.map(String::from)
+    };
+
+    let conn = state.pool.get().map_err(|e| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } })))
+    })?;
+    let map_row = |row: &rusqlite::Row<'_>| {
         let alloc_str: String = row.get::<_, Option<String>>(8).unwrap_or(None).unwrap_or_else(|| "[]".to_string());
         let allocs: serde_json::Value = serde_json::from_str(&alloc_str).unwrap_or_else(|_| json!([]));
         Ok(json!({
@@ -57,16 +94,40 @@ async fn handle_list_pamphlets(State(state): State<AppState>) -> Result<impl Int
             "createdAt": row.get::<_, String>(7)?,
             "skuAllocations": allocs,
             "items": allocs,
+            "supplierId": row.get::<_, Option<String>>(9)?,
         }))
-    }).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .filter_map(|r| r.ok())
-    .collect();
+    };
+    let items: Vec<serde_json::Value> = if let Some(ref sid) = effective_supplier_filter {
+        let mut stmt = conn
+            .prepare("SELECT id, title, content, language, audio_url, village_id, status, created_at, sku_allocations_json, supplier_id FROM pamphlets WHERE supplier_id = ?1 LIMIT 50")
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))))?;
+        let rows = stmt
+            .query_map(rusqlite::params![sid], map_row)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))))?
+            .filter_map(|r| r.ok())
+            .collect();
+        rows
+    } else {
+        let mut stmt = conn
+            .prepare("SELECT id, title, content, language, audio_url, village_id, status, created_at, sku_allocations_json, supplier_id FROM pamphlets LIMIT 50")
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))))?;
+        let rows = stmt
+            .query_map([], map_row)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))))?
+            .filter_map(|r| r.ok())
+            .collect();
+        rows
+    };
 
     Ok(Json(json!({ "success": true, "pamphlets": items })))
 }
 
-async fn handle_feed(State(state): State<AppState>) -> Result<impl IntoResponse, StatusCode> {
-    handle_list_pamphlets(State(state)).await
+async fn handle_feed(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ProductQuery>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    handle_list_pamphlets(State(state), headers, Query(query)).await
 }
 
 fn validate_pamphlet_items(
@@ -148,9 +209,13 @@ async fn handle_publish_pamphlet(
     if let Some(items_arr) = allocs.as_array() {
         validate_pamphlet_items(&conn, items_arr)?;
     }
+    let supplier_id = payload
+        .get("supplierId")
+        .or_else(|| payload.get("supplier_id"))
+        .and_then(|v| v.as_str());
     conn.execute(
-        "INSERT INTO pamphlets (id, title, content, language, audio_url, village_id, status, sku_allocations_json, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime('now'), datetime('now'))
+        "INSERT INTO pamphlets (id, title, content, language, audio_url, village_id, status, sku_allocations_json, supplier_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now'), datetime('now'))
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            content = excluded.content,
@@ -159,8 +224,9 @@ async fn handle_publish_pamphlet(
            village_id = excluded.village_id,
            status = excluded.status,
            sku_allocations_json = excluded.sku_allocations_json,
+           supplier_id = COALESCE(excluded.supplier_id, pamphlets.supplier_id),
            updated_at = datetime('now')",
-        rusqlite::params![id, title, content, language, audio_url, village_id, status, allocs.to_string()],
+        rusqlite::params![id, title, content, language, audio_url, village_id, status, allocs.to_string(), supplier_id],
     )
     .map_err(|_| {
         (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": "Failed to save pamphlet" } })))
@@ -858,9 +924,10 @@ async fn handle_adjust_product_stock(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
 
+    let select_sql = format!("SELECT {} FROM products WHERE sku_id = ?1", PRODUCT_SELECT_COLS);
     let product = conn
         .query_row(
-            "SELECT sku_id, supplier_id, name, category, unit, retail_inr, wholesale_inr, mrp_inr, warehouse_stock, min_order_qty, status, created_at, updated_at FROM products WHERE sku_id = ?1",
+            &select_sql,
             rusqlite::params![sku_id],
             product_row_to_json,
         )
@@ -1016,17 +1083,22 @@ fn upsert_pamphlet_from_firestore(conn: &rusqlite::Connection, doc_id: &str, ite
                 .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
         })
         .unwrap_or_else(|| json!([]));
+    let sup = item
+        .get("supplierId")
+        .or_else(|| item.get("supplier_id"))
+        .and_then(|v| v.as_str());
     conn.execute(
-        "INSERT INTO pamphlets (id, title, content, language, audio_url, village_id, status, sku_allocations_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        "INSERT INTO pamphlets (id, title, content, language, audio_url, village_id, status, sku_allocations_json, supplier_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            content = excluded.content,
            village_id = COALESCE(excluded.village_id, pamphlets.village_id),
            status = excluded.status,
+           supplier_id = COALESCE(excluded.supplier_id, pamphlets.supplier_id),
            sku_allocations_json = CASE WHEN excluded.sku_allocations_json != '[]' THEN excluded.sku_allocations_json ELSE pamphlets.sku_allocations_json END,
            updated_at = datetime('now')",
-        rusqlite::params![id, title, content, lang, audio, vid, status, allocs.to_string()],
+        rusqlite::params![id, title, content, lang, audio, vid, status, allocs.to_string(), sup],
     )?;
     Ok(())
 }
@@ -1506,6 +1578,7 @@ async fn main() -> anyhow::Result<()> {
             "ALTER TABLE products ADD COLUMN dim_unit TEXT NOT NULL DEFAULT 'cm'",
             "ALTER TABLE products ADD COLUMN image_url TEXT",
             "ALTER TABLE pamphlets ADD COLUMN sku_allocations_json TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE pamphlets ADD COLUMN supplier_id TEXT",
         ] {
             let _ = conn.execute(alter, []);
         }
@@ -1569,11 +1642,11 @@ async fn main() -> anyhow::Result<()> {
                         item.get("title").and_then(|v| v.as_str()),
                     ) {
                         let content = item.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                        let sup = item.get("supplierId").and_then(|v| v.as_str()).unwrap_or("sup_ongole_01");
+                        let sup = item.get("supplierId").or_else(|| item.get("supplier_id")).and_then(|v| v.as_str());
                         let status = item.get("status").and_then(|v| v.as_str()).unwrap_or("published");
                         let _ = conn.execute(
                             "INSERT INTO pamphlets (id, title, content, supplier_id, status) VALUES (?1, ?2, ?3, ?4, ?5)
-                             ON CONFLICT(id) DO UPDATE SET title = excluded.title, status = excluded.status",
+                             ON CONFLICT(id) DO UPDATE SET title = excluded.title, supplier_id = COALESCE(excluded.supplier_id, pamphlets.supplier_id), status = excluded.status",
                             rusqlite::params![id, title, content, sup, status],
                         );
                     }
