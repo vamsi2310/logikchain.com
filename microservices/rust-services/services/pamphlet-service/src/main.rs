@@ -516,17 +516,53 @@ const PRODUCT_SELECT_COLS: &str = "sku_id, supplier_id, name, category, unit, re
 
 async fn handle_list_products(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<ProductQuery>,
-) -> Result<impl IntoResponse, StatusCode> {
-    let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let items: Vec<serde_json::Value> = if let Some(sid) = query.supplier_id.as_deref().filter(|s| !s.is_empty()) {
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let caller_role = headers.get("x-user-role").and_then(|h| h.to_str().ok()).unwrap_or("").trim();
+    let requested_supplier_id = query
+        .supplier_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let effective_supplier_filter: Option<String> = if caller_role == "supplier" {
+        let session = require_supplier_session(
+            headers.get("x-user-uid").and_then(|h| h.to_str().ok()),
+            headers.get("x-user-role").and_then(|h| h.to_str().ok()),
+            headers.get("x-user-status").and_then(|h| h.to_str().ok()),
+            headers
+                .get("x-supplier-id")
+                .or_else(|| headers.get("x-supplier-context"))
+                .and_then(|h| h.to_str().ok()),
+            headers.get("x-correlation-id").and_then(|h| h.to_str().ok()),
+        )
+        .map_err(|e| {
+            let code = StatusCode::from_u16(e.status_code).unwrap_or(StatusCode::FORBIDDEN);
+            (code, Json(json!({ "error": { "code": e.code, "message": e.message } })))
+        })?;
+        if let Some(req_sid) = requested_supplier_id {
+            ensure_supplier_scope(&session, req_sid).map_err(|e| {
+                let code = StatusCode::from_u16(e.status_code).unwrap_or(StatusCode::FORBIDDEN);
+                (code, Json(json!({ "error": { "code": e.code, "message": e.message } })))
+            })?;
+        }
+        Some(session.supplier_id)
+    } else {
+        requested_supplier_id.map(String::from)
+    };
+
+    let conn = state.pool.get().map_err(|e| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } })))
+    })?;
+    let items: Vec<serde_json::Value> = if let Some(ref sid) = effective_supplier_filter {
         let sql = format!("SELECT {} FROM products WHERE supplier_id = ?1 ORDER BY updated_at DESC LIMIT 200", PRODUCT_SELECT_COLS);
         let mut stmt = conn
             .prepare(&sql)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))))?;
         let rows = stmt
             .query_map(rusqlite::params![sid], product_row_to_json)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))))?
             .filter_map(|r| r.ok())
             .collect();
         rows
@@ -534,10 +570,10 @@ async fn handle_list_products(
         let sql = format!("SELECT {} FROM products ORDER BY updated_at DESC LIMIT 200", PRODUCT_SELECT_COLS);
         let mut stmt = conn
             .prepare(&sql)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))))?;
         let rows = stmt
             .query_map([], product_row_to_json)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))))?
             .filter_map(|r| r.ok())
             .collect();
         rows

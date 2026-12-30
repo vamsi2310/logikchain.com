@@ -36,6 +36,22 @@ service cloud.firestore {
       );
     }
 
+    function isSupplierRole() {
+      return signedIn() && (
+        request.auth.token.get('role', '') == 'supplier' ||
+        (exists(profilePath()) && callerProfile().get('role', '') == 'supplier')
+      );
+    }
+
+    function canReadSupplierScopedRecord(data) {
+      return signedIn() && (
+        isSupport() ||
+        !isSupplierRole() ||
+        isProductSupplierOwner(data.get('supplierId', '')) ||
+        isProductSupplierOwner(data.get('supplier_id', ''))
+      );
+    }
+
     function isProductSupplierOwner(supplierId) {
       return supplierId is string && supplierId.size() > 0 && (
         supplierId == uid() ||
@@ -195,7 +211,7 @@ service cloud.firestore {
     }
 
     match /Products/{id} {
-      allow read: if signedIn();
+      allow read: if canReadSupplierScopedRecord(resource.data);
       allow create: if isValidProduct(request.resource.data) && (
         isSupport() ||
         (isApprovedSupplier() && isProductSupplierOwner(request.resource.data.supplierId))
@@ -214,7 +230,7 @@ service cloud.firestore {
     }
 
     match /Pamphlets/{id} {
-      allow read: if signedIn();
+      allow read: if canReadSupplierScopedRecord(resource.data);
       allow create: if isApproved() && role() == "supplier"
         && request.resource.data.supplierId == uid();
       allow update, delete: if isApproved() && role() == "supplier"
@@ -222,7 +238,7 @@ service cloud.firestore {
     }
 
     match /Routes/{id} {
-      allow read: if signedIn();
+      allow read: if canReadSupplierScopedRecord(resource.data);
       allow create: if isSupport() || (
         isApprovedSupplier() &&
         isProductSupplierOwner(request.resource.data.supplierId)
@@ -250,6 +266,7 @@ service cloud.firestore {
       allow read: if signedIn() && (
         isSupport() ||
         resource.data.supplierId == uid() ||
+        isProductSupplierOwner(resource.data.get('supplierId', '')) ||
         resource.data.vehicleId == uid() ||
         uid() in resource.data.merchantIds ||
         (role() == "buyer" && callerProfile().villageId in resource.data.villageIds)

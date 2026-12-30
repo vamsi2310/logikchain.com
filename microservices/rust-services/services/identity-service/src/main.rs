@@ -1556,16 +1556,51 @@ async fn handle_update_supplier_partner(
                 })),
             ));
         }
-        if payload.get("role").is_some() || payload.get("status").is_some() {
+        if payload.get("role").is_some() {
             return Err((
                 StatusCode::FORBIDDEN,
                 Json(json!({
                     "error": {
                         "code": "PERMISSION_DENIED",
-                        "message": "Suppliers cannot elevate partner roles or approve pending accounts."
+                        "message": "Suppliers cannot elevate partner roles."
                     }
                 })),
             ));
+        }
+        if let Some(next_status) = payload.get("status").and_then(|v| v.as_str()).map(|s| s.trim().to_lowercase()) {
+            if !matches!(next_status.as_str(), "pending" | "approved" | "suspended" | "rejected") {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": {
+                            "code": "INVALID_STATUS",
+                            "message": "Status must be one of: pending, approved, suspended, rejected."
+                        }
+                    })),
+                ));
+            }
+        }
+        // Verify partner belongs to this supplier org before allowing status/profile mutation.
+        let check_path = format!("/v1/bridge/identity/users/{}", partner_id);
+        let (check_status, check_data) = bridge_request(&state, reqwest::Method::GET, &check_path, None).await?;
+        if check_status.is_success() {
+            let existing_sup = check_data
+                .get("user")
+                .and_then(|u| u.get("supplierId").or_else(|| u.get("supplier_id")))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if !existing_sup.is_empty() && existing_sup != supplier_id {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": {
+                            "code": "CROSS_SUPPLIER_FORBIDDEN",
+                            "message": "Cannot modify partners belonging to another supplier organization."
+                        }
+                    })),
+                ));
+            }
         }
     }
 

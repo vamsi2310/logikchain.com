@@ -65,6 +65,38 @@ export function formatShortDt(val: string): string {
   });
 }
 
+export function resolveDriverDisplayName(
+  driver: Record<string, unknown> | undefined,
+  fallback = "",
+): string {
+  if (!driver) return fallback;
+  const idCandidates = new Set(
+    [driver.user_id, driver.uid, driver.id].map((v) => String(v || "").trim()).filter(Boolean),
+  );
+  const first = String(driver.firstName ?? driver.first_name ?? "").trim();
+  const last = String(driver.lastName ?? driver.last_name ?? "").trim();
+  const joined = [first, last].filter(Boolean).join(" ").trim();
+  if (joined) return joined;
+
+  for (const candidate of [
+    driver.name,
+    driver.displayName,
+    driver.display_name,
+    driver.fullName,
+    driver.full_name,
+  ]) {
+    const val = String(candidate || "").trim();
+    if (val && !idCandidates.has(val)) return val;
+  }
+
+  for (const contact of [driver.phone, driver.phoneNumber, driver.email]) {
+    const val = String(contact || "").trim();
+    if (val) return val;
+  }
+
+  return fallback;
+}
+
 export function extractRouteStops(route: Record<string, unknown> | undefined, fallbackStops?: string[]): string[] {
   if (route) {
     const rawStops = route.stops ?? route.villages;
@@ -399,18 +431,36 @@ function GigCardFormTemplate({
               <UserCheck size={14} className="text-[#0A7B71]" />
               <span>Assigned Driver</span>
             </div>
-              <Select value={values.driverId} onChange={(e) => setValues({ ...values, driverId: e.target.value })}>
+            <Select value={values.driverId} onChange={(e) => setValues({ ...values, driverId: e.target.value })}>
               <option value="">Unassigned (Draft)</option>
               {drivers.map((d) => {
                 const id = String(d.user_id || d.uid || d.id || "");
-                const label = String(d.display_name || d.name || id);
+                const label = resolveDriverDisplayName(d, id);
+                const st = String(d.status || "pending").toLowerCase();
                 return (
                   <option key={id} value={id}>
-                    {label} ({String(d.status || "approved")})
+                    {label} ({st})
                   </option>
                 );
               })}
             </Select>
+            {(() => {
+              if (!values.driverId) return null;
+              const selected = drivers.find(
+                (d) =>
+                  String(d.user_id || "") === values.driverId ||
+                  String(d.uid || "") === values.driverId ||
+                  String(d.id || "") === values.driverId,
+              );
+              const st = selected ? String(selected.status || "pending").toLowerCase() : "";
+              if (!selected || st === "approved" || st === "active") return null;
+              return (
+                <p className="text-[11px] font-medium text-[#92400E]">
+                  This driver is currently <strong>{st}</strong>. Approve them under{" "}
+                  <strong>Drivers &amp; Merchants</strong> before assigning to a gig.
+                </p>
+              );
+            })()}
           </div>
         </form>
 
@@ -613,7 +663,7 @@ export function UnifiedGigCard(props: UnifiedGigCardProps) {
         pamphletId: values.pamphletId,
         vehicleNumber: values.vehicle.trim().toUpperCase(),
         driverId: values.driverId,
-        driverName: matched ? String(matched.display_name || matched.name || matched.user_id) : undefined,
+        driverName: matched ? resolveDriverDisplayName(matched, values.driverId) : undefined,
       });
       await closeEditPopup();
     } catch (err) {
@@ -632,40 +682,54 @@ export function UnifiedGigCard(props: UnifiedGigCardProps) {
       <div ref={cardRef}>
         <Card padding="p-3.5" className="space-y-2.5 transition-colors hover:border-[#0A7B71]/50">
           {/* Compact Header */}
-          <div
-            className="flex items-start justify-between gap-2 cursor-pointer"
-            onClick={openEditPopup}
-            title="Click to edit gig"
-          >
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#526058] tabular-nums truncate">
-                <Tag size={13} className="text-[#0A7B71] shrink-0" />
-                <span className="truncate">{props.gigId}</span>
-                {props.vehicleNumber && <span>&middot; {props.vehicleNumber}</span>}
+          {(() => {
+            const rawTitle = String(props.title || "").trim();
+            const isLegacyPlaceholder = rawTitle.toLowerCase() === "logistics courier delivery";
+            const displayTitle = isLegacyPlaceholder ? "" : rawTitle;
+            const heading = displayTitle || props.gigId;
+            return (
+              <div
+                className="flex items-start justify-between gap-2 cursor-pointer"
+                onClick={openEditPopup}
+                title="Click to edit gig"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <h3 className="text-base font-extrabold tracking-tight text-[#10182C] truncate">
+                    {heading}
+                  </h3>
+                  {(displayTitle || props.vehicleNumber) && (
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#526058] tabular-nums truncate">
+                      <Tag size={12} className="text-[#0A7B71] shrink-0" />
+                      {displayTitle && <span className="truncate">{props.gigId}</span>}
+                      {props.vehicleNumber && (
+                        <span>{displayTitle ? "· " : ""}{props.vehicleNumber}</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                  {(() => {
+                    const displayStatus = normalizeGigStatus(props.status);
+                    const tone =
+                      displayStatus === "running"
+                        ? "info"
+                        : displayStatus === "completed"
+                          ? "accent"
+                          : displayStatus === "scheduled"
+                            ? "warning"
+                            : displayStatus === "suspended"
+                              ? "danger"
+                              : "neutral";
+                    return <Badge tone={tone}>{displayStatus.replace(/_/g, " ")}</Badge>;
+                  })()}
+                  <Button size="sm" variant="secondary" onClick={openEditPopup}>
+                    <PencilSimple size={14} />
+                    Edit
+                  </Button>
+                </div>
               </div>
-              <h3 className="text-sm font-bold text-[#141A16] truncate">{props.title}</h3>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-              {(() => {
-                const displayStatus = normalizeGigStatus(props.status);
-                const tone =
-                  displayStatus === "running"
-                    ? "info"
-                    : displayStatus === "completed"
-                      ? "accent"
-                      : displayStatus === "scheduled"
-                        ? "warning"
-                        : displayStatus === "suspended"
-                          ? "danger"
-                          : "neutral";
-                return <Badge tone={tone}>{displayStatus.replace(/_/g, " ")}</Badge>;
-              })()}
-              <Button size="sm" variant="secondary" onClick={openEditPopup}>
-                <PencilSimple size={14} />
-                Edit
-              </Button>
-            </div>
-          </div>
+            );
+          })()}
 
           <LifecycleStepper activeStatus={props.status} />
 
@@ -692,7 +756,21 @@ export function UnifiedGigCard(props: UnifiedGigCardProps) {
             <div className="min-w-0">
               <div className="text-[#526058]">Driver</div>
               <div className="font-bold text-[#141A16] truncate">
-                {props.driverName || props.driverId || "Unassigned"}
+                {(() => {
+                  const matched = props.driverId
+                    ? props.drivers.find(
+                        (d) =>
+                          String(d.user_id || "") === props.driverId ||
+                          String(d.uid || "") === props.driverId ||
+                          String(d.id || "") === props.driverId,
+                      )
+                    : undefined;
+                  const profileName = resolveDriverDisplayName(matched);
+                  if (profileName) return profileName;
+                  const rawName = String(props.driverName || "").trim();
+                  if (rawName && rawName !== props.driverId) return rawName;
+                  return props.driverId || "Unassigned";
+                })()}
               </div>
             </div>
           </div>

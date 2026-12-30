@@ -366,10 +366,13 @@ export const rustApi = {
   revokeDelegatedAccess: (supplierId: string) => api.delete(`/v1/suppliers/${encodeURIComponent(supplierId)}/delegated-access`),
 
   // Gigs & Routes (EPIC-03)
-  listRoutes: () => api.get<{ routes: Record<string, unknown>[] }>("/v1/routes"),
+  listRoutes: (query?: { supplierId?: string }) =>
+    api.get<{ routes: Record<string, unknown>[] }>("/v1/routes", query),
   createRoute: (body: Record<string, unknown>) => api.post<{ success: boolean; route: Record<string, unknown> }>("/v1/routes", body),
   upsertRoute: (routeId: string, body: Record<string, unknown>) => api.put(`/v1/routes/${encodeURIComponent(routeId)}`, body),
   patchRoute: (routeId: string, body: Record<string, unknown>) => api.patch(`/v1/routes/${encodeURIComponent(routeId)}`, body),
+  deleteRoute: (routeId: string) =>
+    api.delete<{ success: boolean; routeId: string; deleted?: boolean }>(`/v1/routes/${encodeURIComponent(routeId)}`),
   listDispatchSchedules: (supplierId: string) =>
     api.get<{ success: boolean; schedules: Array<Record<string, unknown>> }>("/v1/gigs/schedules", { supplierId }),
   createDispatchSchedule: (body: Record<string, unknown>) =>

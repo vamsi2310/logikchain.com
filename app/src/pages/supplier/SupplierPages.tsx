@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
+import { deleteDoc, doc } from "firebase/firestore";
 import {
   ChartBar,
   Truck,
   ClipboardText,
   CurrencyInr,
   Plus,
+  Trash,
   CheckCircle,
   ShieldCheck,
   ArrowRight,
@@ -23,9 +25,10 @@ import { useToast } from "@/state/toast";
 import { useSession } from "@/state/session";
 import { rustApi, type ApiGig, type ApiSku } from "@/api/microservices";
 import { formatAppError, type FormattedError } from "@/api/errors";
+import { getDb } from "@/firebase/app";
 import { Col } from "@/data/collections";
 import { fetchCollectionWithFallback, queryDocuments, where } from "@/data/firestore";
-import { UnifiedGigCard } from "./GigDepartureComposer";
+import { resolveDriverDisplayName, UnifiedGigCard } from "./GigDepartureComposer";
 import { GigScheduleWizard } from "./GigScheduleWizard";
 import { PamphletCreatorCard, UnifiedPamphletCard } from "./PamphletCard";
 import { InventoryCreatorCard, UnifiedInventoryCard, type InventoryFormValues } from "./InventoryCard";
@@ -70,7 +73,15 @@ function normalizeSku(raw: Record<string, unknown>): ApiSku {
   } as ApiSku;
 }
 
+function matchesSupplierOwner(row: Record<string, unknown> | ApiGig, supplierId: string): boolean {
+  if (!supplierId) return false;
+  const r = row as Record<string, unknown>;
+  const owner = String(r.supplierId ?? r.supplier_id ?? "").trim();
+  return owner === supplierId;
+}
+
 export async function fetchSupplierProducts(supplierId: string): Promise<ApiSku[]> {
+  if (!supplierId) return [];
   const bySku = new Map<string, ApiSku>();
   const [camelRes, snakeRes, apiRes] = await Promise.all([
     queryDocuments<Record<string, unknown>>(Col.Products, [where("supplierId", "==", supplierId)], 200).catch(() => ({ rows: [] })),
@@ -78,6 +89,7 @@ export async function fetchSupplierProducts(supplierId: string): Promise<ApiSku[
     rustApi.listProducts({ supplierId }).catch(() => ({ products: [] as ApiSku[] })),
   ]);
   for (const row of [...camelRes.rows, ...snakeRes.rows, ...(apiRes.products || []) as unknown as Record<string, unknown>[]]) {
+    if (!matchesSupplierOwner(row, supplierId)) continue;
     const sku = normalizeSku(row);
     if (sku.skuId) bySku.set(sku.skuId, sku);
   }
@@ -104,11 +116,14 @@ export interface EmbeddedSupplierProps {
 function useActiveSupplierId(overrideSupplierId?: string): { supplierId: string; isSupportProxy: boolean; exitProxy: () => void } {
   const { profile, role } = useSession();
   const nav = useNavigate();
-  const proxyId =
-    overrideSupplierId ||
-    (typeof localStorage !== "undefined" ? localStorage.getItem("lc_support_supplier_context") : null);
-  const isSupportProxy = role === "support" && Boolean(proxyId);
-  const supplierId = proxyId || profile?.supplierId || profile?.id || "";
+  const isSupport = role === "support";
+  // Never let a supplier session inherit a leftover Support proxy context from localStorage.
+  const proxyId = isSupport
+    ? overrideSupplierId ||
+      (typeof localStorage !== "undefined" ? localStorage.getItem("lc_support_supplier_context") : null)
+    : null;
+  const isSupportProxy = isSupport && Boolean(proxyId);
+  const supplierId = isSupportProxy ? (proxyId as string) : profile?.supplierId || profile?.id || "";
   const exitProxy = () => {
     localStorage.removeItem("lc_support_supplier_context");
     nav("/users");
@@ -180,16 +195,22 @@ export function SupplierDashboardPage({ embedded, supplierId: overrideSupplierId
   const [grants, setGrants] = useState<Array<Record<string, unknown>>>([]);
 
   const loadAll = useCallback(async () => {
+    if (!supplierId) return;
     try {
       const [gigsRows, productsRows, cRes, dboardRes, eRes, dRes] = await Promise.all([
-        fetchCollectionWithFallback<ApiGig>(Col.Gigs, [], async () => (await rustApi.listGigs()).gigs || [], 50),
+        fetchCollectionWithFallback<ApiGig>(
+          Col.Gigs,
+          [where("supplierId", "==", supplierId)],
+          async () => (await rustApi.listGigs({ supplierId })).gigs || [],
+          50,
+        ),
         fetchSupplierProducts(supplierId),
         rustApi.listCreditProfiles().catch(() => ({ increaseRequests: [] as Record<string, unknown>[] })),
         rustApi.getSupplierDashboard(supplierId).catch(() => null),
         rustApi.getEntitlements().catch(() => ({ subscription: null as Record<string, unknown> | null })),
         rustApi.getDelegatedAccess(supplierId).catch(() => ({ grants: [] as Record<string, unknown>[] })),
       ]);
-      setGigs(gigsRows);
+      setGigs(gigsRows.filter((g) => matchesSupplierOwner(g, supplierId)));
       setSkuCount(productsRows.length);
       setLowStockCount(productsRows.filter((p) => Number(p.availableQty ?? p.warehouseStock ?? 0) <= 5).length);
       setPendingCreditReqs((cRes.increaseRequests || []).filter((r) => r.status === "pending").length);
@@ -577,11 +598,27 @@ export function SupplierGigsPage({ embedded, supplierId: overrideSupplierId }: E
   }, [gigs, gigSearch, gigStatusFilter, gigRouteFilter]);
 
   const loadAll = useCallback(async () => {
+    if (!supplierId) return;
     try {
-      const [gigsRows, routesRows, pRes, pams, prodRows] = await Promise.all([
-        fetchCollectionWithFallback<ApiGig>(Col.Gigs, [], async () => (await rustApi.listGigs()).gigs || [], 50),
-        fetchCollectionWithFallback<Record<string, unknown>>(Col.Routes, [], async () => (await rustApi.listRoutes()).routes || [], 100),
+      const [gigsRows, routesRows, partnerRes, fsPartnersRes, pams, prodRows] = await Promise.all([
+        fetchCollectionWithFallback<ApiGig>(
+          Col.Gigs,
+          [where("supplierId", "==", supplierId)],
+          async () => (await rustApi.listGigs({ supplierId })).gigs || [],
+          50,
+        ),
+        fetchCollectionWithFallback<Record<string, unknown>>(
+          Col.Routes,
+          [where("supplierId", "==", supplierId)],
+          async () => (await rustApi.listRoutes({ supplierId })).routes || [],
+          100,
+        ),
         rustApi.listSupplierPartners(supplierId).catch(() => ({ drivers: [] as Record<string, unknown>[] })),
+        queryDocuments<Record<string, unknown>>(
+          Col.UserProfiles,
+          [where("supplierId", "==", supplierId)],
+          200,
+        ).catch(() => ({ rows: [] as Record<string, unknown>[] })),
         rustApi
           .listPamphlets({ supplierId })
           .then((res) => (res.pamphlets && res.pamphlets.length > 0 ? res.pamphlets : null))
@@ -590,23 +627,40 @@ export function SupplierGigsPage({ embedded, supplierId: overrideSupplierId }: E
             apiRows ??
             (await fetchCollectionWithFallback<Record<string, unknown>>(
               Col.Pamphlets,
-              [],
+              [where("supplierId", "==", supplierId)],
               async () => [],
               100,
             )),
           ),
         fetchSupplierProducts(supplierId).catch(() => [] as ApiSku[]),
       ]);
-      setGigs(gigsRows);
-      setRoutes(routesRows);
-      if (routesRows.length > 0) {
-        const firstRoute = routesRows[0];
+      // Merge API partner records with Firestore UserProfiles so firstName/lastName/name are always available.
+      const driverById = new Map<string, Record<string, unknown>>();
+      for (const d of partnerRes.drivers || []) {
+        const id = String(d.user_id || d.uid || d.id || "").trim();
+        if (id) driverById.set(id, { ...d });
+      }
+      for (const u of fsPartnersRes.rows || []) {
+        if (String(u.role || "") !== "vehicle") continue;
+        const id = String(u.id || u.uid || u.user_id || "").trim();
+        if (!id) continue;
+        const existing = driverById.get(id) || {};
+        driverById.set(id, { ...existing, ...u, user_id: existing.user_id || id });
+      }
+      const mergedDrivers = Array.from(driverById.values());
+      const scopedGigs = gigsRows.filter((g) => matchesSupplierOwner(g, supplierId));
+      const scopedRoutes = routesRows.filter((r) => matchesSupplierOwner(r, supplierId));
+      const scopedPams = pams.filter((p) => matchesSupplierOwner(p, supplierId));
+      setGigs(scopedGigs);
+      setRoutes(scopedRoutes);
+      if (scopedRoutes.length > 0) {
+        const firstRoute = scopedRoutes[0];
         if (firstRoute) setRouteId((prev) => prev || String(firstRoute.id || firstRoute.routeId || ""));
       }
-      setDrivers(pRes.drivers || []);
-      setPamphlets(pams);
-      if (pams.length > 0) {
-        const firstPam = pams[0];
+      setDrivers(mergedDrivers);
+      setPamphlets(scopedPams);
+      if (scopedPams.length > 0) {
+        const firstPam = scopedPams[0];
         if (firstPam) setPamphletId((prev) => prev || String(firstPam.id || firstPam.pamphletId || ""));
       }
       setProducts(prodRows);
@@ -669,7 +723,7 @@ export function SupplierGigsPage({ embedded, supplierId: overrideSupplierId }: E
     try {
       const matchedDriver = driverId ? drivers.find((d) => String(d.user_id || d.uid || d.id) === driverId) : undefined;
       const driverName = matchedDriver
-        ? String(matchedDriver.display_name || matchedDriver.name || matchedDriver.user_id || matchedDriver.uid)
+        ? resolveDriverDisplayName(matchedDriver, driverId)
         : undefined;
       const res = await rustApi.createGig({
         gigId: gigIdInput.trim() || undefined,
@@ -933,7 +987,7 @@ export function SupplierGigsPage({ embedded, supplierId: overrideSupplierId }: E
                   driverId: driverId || undefined,
                   vehicleId: driverId || undefined,
                   vehicleStatus: matchedDriver ? String(matchedDriver.status || "approved") : driverId ? "approved" : undefined,
-                  driverName: matchedDriver ? String(matchedDriver.display_name || matchedDriver.name || matchedDriver.user_id) : undefined,
+                  driverName: matchedDriver ? resolveDriverDisplayName(matchedDriver, driverId) : undefined,
                   estimatedWeightKg: composeEstimate.weightKg,
                   estimatedValueInr: composeEstimate.valueInr,
                   items: composeEstimate.items,
@@ -978,7 +1032,17 @@ export function SupplierGigsPage({ embedded, supplierId: overrideSupplierId }: E
           const gigRouteVal = String(rawGig.routeId || g.route_id || "");
           const gigVehicleVal = String(rawGig.vehicleNumber || g.vehicle_number || "");
           const gigDriverIdVal = String(rawGig.driverId || g.driver_id || rawGig.vehicleId || "");
-          const gigDriverNameVal = String(rawGig.driverName || g.driver_name || "");
+          const matchedGigDriver = gigDriverIdVal
+            ? drivers.find(
+                (d) =>
+                  String(d.user_id || "") === gigDriverIdVal ||
+                  String(d.uid || "") === gigDriverIdVal ||
+                  String(d.id || "") === gigDriverIdVal,
+              )
+            : undefined;
+          const gigDriverNameVal =
+            resolveDriverDisplayName(matchedGigDriver) ||
+            String(rawGig.driverName || g.driver_name || "");
           const gigPam = pamphlets.find((p) => String(p.id || p.pamphletId) === String(rawGig.pamphletId || ""));
           const pamMeta = estimateFromPamphlet(gigPam);
           const estW = gigPam ? pamMeta.weightKg : Number(rawGig.estimatedWeightKg ?? 0);
@@ -1595,6 +1659,7 @@ export function SupplierPamphletsPage({ embedded, supplierId: overrideSupplierId
   }, [pamphlets, products, pamSearch, pamFilter]);
 
   const loadAll = useCallback(async () => {
+    if (!supplierId) return;
     try {
       const [productsRows, pamphletsRows] = await Promise.all([
         fetchSupplierProducts(supplierId),
@@ -1606,14 +1671,14 @@ export function SupplierPamphletsPage({ embedded, supplierId: overrideSupplierId
             apiRows ??
             (await fetchCollectionWithFallback<Record<string, unknown>>(
               Col.Pamphlets,
-              [],
+              [where("supplierId", "==", supplierId)],
               async () => [],
               100,
             )),
           ),
       ]);
       setProducts(productsRows);
-      setPamphlets(pamphletsRows);
+      setPamphlets(pamphletsRows.filter((p) => matchesSupplierOwner(p, supplierId)));
     } catch {
       // safe fallback
     }
@@ -2164,7 +2229,7 @@ export function SupplierFinancePage({
 
 export function SupplierPartnersPage({ embedded, supplierId: overrideSupplierId }: EmbeddedSupplierProps = {}) {
   const { push } = useToast();
-  const { supplierId, isSupportProxy } = useActiveSupplierId(overrideSupplierId);
+  const { supplierId } = useActiveSupplierId(overrideSupplierId);
   const [drivers, setDrivers] = useState<Array<Record<string, unknown>>>([]);
   const [merchants, setMerchants] = useState<Array<Record<string, unknown>>>([]);
   const [routes, setRoutes] = useState<Array<Record<string, unknown>>>([]);
@@ -2188,6 +2253,7 @@ export function SupplierPartnersPage({ embedded, supplierId: overrideSupplierId 
     status: string;
   } | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [partnerSearch, setPartnerSearch] = useState("");
   const [partnerTypeFilter, setPartnerTypeFilter] = useState<"all" | "vehicle" | "merchant">("all");
@@ -2246,6 +2312,7 @@ export function SupplierPartnersPage({ embedded, supplierId: overrideSupplierId 
   }, [merchants, partnerSearch, partnerTypeFilter, partnerStatusFilter]);
 
   const loadPartners = useCallback(async () => {
+    if (!supplierId) return;
     setLoading(true);
     try {
       const [partnerRows, routesRows, villagesRows] = await Promise.all([
@@ -2260,8 +2327,8 @@ export function SupplierPartnersPage({ embedded, supplierId: overrideSupplierId 
         ),
         fetchCollectionWithFallback<Record<string, unknown>>(
           Col.Routes,
-          [],
-          async () => (await rustApi.listRoutes()).routes || [],
+          [where("supplierId", "==", supplierId)],
+          async () => (await rustApi.listRoutes({ supplierId })).routes || [],
           100,
         ).catch(() => [] as Record<string, unknown>[]),
         fetchCollectionWithFallback<Record<string, unknown>>(
@@ -2273,7 +2340,7 @@ export function SupplierPartnersPage({ embedded, supplierId: overrideSupplierId 
       ]);
       setDrivers(partnerRows.filter((p) => p.role === "vehicle"));
       setMerchants(partnerRows.filter((p) => p.role === "merchant"));
-      setRoutes(routesRows);
+      setRoutes(routesRows.filter((r) => matchesSupplierOwner(r, supplierId)));
       if (villagesRows.length > 0) {
         const mapped = villagesRows
           .map((v) => ({
@@ -2340,7 +2407,7 @@ export function SupplierPartnersPage({ embedded, supplierId: overrideSupplierId 
         phone: editingPartner.phone.trim() || undefined,
         villageId: editingPartner.role === "merchant" ? editingPartner.villageId.trim() || undefined : undefined,
         routeId: editingPartner.role === "vehicle" ? editingPartner.routeId.trim() : undefined,
-        ...(isSupportProxy ? { status: editingPartner.status } : {}),
+        status: editingPartner.status,
         vehicleNumber: editingPartner.role === "vehicle" ? editingPartner.extraInfo.trim() : undefined,
         shopDetails: editingPartner.role === "merchant" ? editingPartner.extraInfo.trim() : undefined,
       });
@@ -2351,6 +2418,30 @@ export function SupplierPartnersPage({ embedded, supplierId: overrideSupplierId 
       push(formatAppError(err, "Update partner").message, "error");
     } finally {
       setSavingEdit(false);
+    }
+  }
+
+  async function handlePartnerStatusChange(
+    partnerId: string,
+    partnerName: string,
+    nextStatus: "approved" | "suspended" | "pending" | "rejected",
+  ) {
+    setStatusBusyId(partnerId);
+    try {
+      await rustApi.updateSupplierPartner(supplierId, partnerId, { status: nextStatus });
+      push(
+        nextStatus === "approved"
+          ? `${partnerName} approved.`
+          : nextStatus === "suspended"
+            ? `${partnerName} suspended.`
+            : `${partnerName} status set to ${nextStatus}.`,
+        nextStatus === "approved" ? "success" : "info",
+      );
+      await loadPartners();
+    } catch (err) {
+      push(formatAppError(err, "Update partner status").message, "error");
+    } finally {
+      setStatusBusyId(null);
     }
   }
 
@@ -2418,6 +2509,7 @@ export function SupplierPartnersPage({ embedded, supplierId: overrideSupplierId 
                 <option value="approved">Approved</option>
                 <option value="pending">Pending</option>
                 <option value="suspended">Suspended</option>
+                <option value="rejected">Rejected</option>
               </Select>
             </div>
             {(partnerSearch || partnerTypeFilter !== "all" || partnerStatusFilter !== "all") && (
@@ -2548,22 +2640,54 @@ export function SupplierPartnersPage({ embedded, supplierId: overrideSupplierId 
               <div className="divide-y divide-[#E2E6E1]">
                 {filteredDrivers.map((d) => {
                 const pid = String(d.user_id || d.id || "");
-                const dName = String(d.display_name || d.name || pid);
+                const dName = resolveDriverDisplayName(d, pid);
                 const dVeh = String(d.vehicle_number || d.vehicleNumber || "");
                 const dRoute = String(d.route_id || d.routeId || d.assignedRouteId || "");
                 const dRouteLabel =
                   routes.find((r) => String(r.routeId || r.id) === dRoute)?.name || dRoute || "No route";
-                const dStatus = String(d.status || "approved");
+                const dStatus = String(d.status || "pending").toLowerCase();
+                const badgeTone =
+                  dStatus === "approved" || dStatus === "active"
+                    ? "accent"
+                    : dStatus === "pending"
+                      ? "warning"
+                      : "danger";
                 return (
-                  <div key={pid} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <div key={pid} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div>
                       <div className="font-bold text-[#141A16]">{dName}</div>
                       <div className="text-[#526058]">
                         {String(d.phone_masked || "")} &middot; {dVeh || "No vehicle"} &middot; {String(dRouteLabel)}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <Badge tone={dStatus === "suspended" ? "warning" : "accent"}>{dStatus}</Badge>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge tone={badgeTone}>{dStatus}</Badge>
+                      {dStatus === "pending" || dStatus === "rejected" ? (
+                        <Button
+                          size="sm"
+                          loading={statusBusyId === pid}
+                          onClick={() => void handlePartnerStatusChange(pid, dName, "approved")}
+                        >
+                          Approve
+                        </Button>
+                      ) : dStatus === "suspended" ? (
+                        <Button
+                          size="sm"
+                          loading={statusBusyId === pid}
+                          onClick={() => void handlePartnerStatusChange(pid, dName, "approved")}
+                        >
+                          Reactivate
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          loading={statusBusyId === pid}
+                          onClick={() => void handlePartnerStatusChange(pid, dName, "suspended")}
+                        >
+                          Suspend
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="secondary"
@@ -2724,25 +2848,16 @@ export function SupplierPartnersPage({ embedded, supplierId: overrideSupplierId 
                   ))}
                 </Select>
               )}
-              {isSupportProxy ? (
-                <Select
-                  label="Association Status"
-                  value={editingPartner.status}
-                  onChange={(e) => setEditingPartner((p) => (p ? { ...p, status: e.target.value } : p))}
-                >
-                  <option value="approved">Approved</option>
-                  <option value="suspended">Suspended</option>
-                </Select>
-              ) : (
-                <div className="space-y-1">
-                  <div className="text-xs font-semibold text-[#526058]">Association Status</div>
-                  <div className="min-h-[40px] flex items-center">
-                    <Badge tone={editingPartner.status === "suspended" ? "warning" : "accent"}>
-                      {editingPartner.status}
-                    </Badge>
-                  </div>
-                </div>
-              )}
+              <Select
+                label="Association Status"
+                value={editingPartner.status}
+                onChange={(e) => setEditingPartner((p) => (p ? { ...p, status: e.target.value } : p))}
+              >
+                <option value="approved">Approved</option>
+                <option value="pending">Pending</option>
+                <option value="suspended">Suspended</option>
+                <option value="rejected">Rejected</option>
+              </Select>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#DCE4EC]">
               <Button
@@ -2931,6 +3046,8 @@ export function SupplierRoutesPage({ embedded, supplierId: overrideSupplierId }:
     stops: RouteStopItem[];
   } | null>(null);
   const [savingRoute, setSavingRoute] = useState(false);
+  const [deleteRouteTarget, setDeleteRouteTarget] = useState<{ id: string; name: string } | null>(null);
+  const [deletingRoute, setDeletingRoute] = useState(false);
   const [creating, setCreating] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [routeSearch, setRouteSearch] = useState("");
@@ -2959,12 +3076,13 @@ export function SupplierRoutesPage({ embedded, supplierId: overrideSupplierId }:
   }, [routes, routeSearch, routeFilter]);
 
   const loadRoutes = useCallback(async () => {
+    if (!supplierId) return;
     try {
       const [routesRows, villagesRows] = await Promise.all([
         fetchCollectionWithFallback<Record<string, unknown>>(
           Col.Routes,
-          [],
-          async () => (await rustApi.listRoutes()).routes || [],
+          [where("supplierId", "==", supplierId)],
+          async () => (await rustApi.listRoutes({ supplierId })).routes || [],
           100,
         ),
         fetchCollectionWithFallback<Record<string, unknown>>(
@@ -2974,7 +3092,7 @@ export function SupplierRoutesPage({ embedded, supplierId: overrideSupplierId }:
           100,
         ).catch(() => [] as Record<string, unknown>[]),
       ]);
-      setRoutes(routesRows);
+      setRoutes(routesRows.filter((r) => matchesSupplierOwner(r, supplierId)));
       if (villagesRows.length > 0) {
         const mapped = villagesRows
           .map((v) => {
@@ -2999,7 +3117,7 @@ export function SupplierRoutesPage({ embedded, supplierId: overrideSupplierId }:
     } catch {
       // safe fallback
     }
-  }, []);
+  }, [supplierId]);
 
   useEffect(() => {
     void loadRoutes();
@@ -3100,6 +3218,53 @@ export function SupplierRoutesPage({ embedded, supplierId: overrideSupplierId }:
     }
   }
 
+  async function handleConfirmDeleteRoute() {
+    if (!deleteRouteTarget) return;
+    const { id, name } = deleteRouteTarget;
+    setDeletingRoute(true);
+    try {
+      let backendDeleted = false;
+      try {
+        await rustApi.deleteRoute(id);
+        backendDeleted = true;
+      } catch (err) {
+        const status = (err as { status?: number })?.status;
+        if (status === 409 || status === 403 || status === 401) {
+          push(formatAppError(err, "Delete route").message, "error");
+          return;
+        }
+        // If route isn't in gigs-service yet (404) or gateway is offline, verify no active gigs in Firestore.
+        const gigRows = await queryDocuments<Record<string, unknown>>(
+          Col.Gigs,
+          [where("supplierId", "==", supplierId), where("routeId", "==", id)],
+          25,
+        ).catch(() => ({ rows: [] as Record<string, unknown>[] }));
+        const hasActiveGig = gigRows.rows.some((g) => {
+          const st = String(g.status || "").toLowerCase();
+          return st !== "cancelled" && st !== "completed" && st !== "inactive";
+        });
+        if (hasActiveGig) {
+          push("Cannot delete route while active or scheduled gigs reference it.", "error");
+          return;
+        }
+      }
+
+      // Ensure Firestore record is removed immediately (idempotent if outbox already deleted it).
+      await deleteDoc(doc(getDb(), Col.Routes, id)).catch((fsErr) => {
+        if (!backendDeleted) throw fsErr;
+      });
+
+      setRoutes((prev) => prev.filter((r) => String(r.id || r.routeId || "") !== id));
+      if (editRoute?.id === id) setEditRoute(null);
+      setDeleteRouteTarget(null);
+      push(`Deleted route "${name}".`, "success");
+    } catch (err) {
+      push(formatAppError(err, "Delete route").message, "error");
+    } finally {
+      setDeletingRoute(false);
+    }
+  }
+
   return (
     <SupplierViewFrame embedded={embedded} title="Corridor Routes">
 
@@ -3196,11 +3361,56 @@ export function SupplierRoutesPage({ embedded, supplierId: overrideSupplierId }:
               stops={editRoute.stops}
               onChange={(next) => setEditRoute({ ...editRoute, stops: next })}
             />
-            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
-              <Button type="button" variant="secondary" onClick={() => setEditRoute(null)}>Cancel</Button>
-              <Button type="submit" loading={savingRoute} disabled={!editRoute.name.trim() || editRoute.stops.length === 0}>Save</Button>
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E2E6E1]">
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                onClick={() => setDeleteRouteTarget({ id: editRoute.id, name: editRoute.name })}
+              >
+                <Trash size={14} />
+                Delete Route
+              </Button>
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="secondary" onClick={() => setEditRoute(null)}>Cancel</Button>
+                <Button type="submit" loading={savingRoute} disabled={!editRoute.name.trim() || editRoute.stops.length === 0}>Save</Button>
+              </div>
             </div>
           </form>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(deleteRouteTarget)}
+        title="Delete Route"
+        subtitle={deleteRouteTarget ? `ID: ${deleteRouteTarget.id}` : undefined}
+        onClose={() => !deletingRoute && setDeleteRouteTarget(null)}
+      >
+        {deleteRouteTarget && (
+          <div className="space-y-4">
+            <div className="rounded-[10px] border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]">
+              This will permanently delete <strong>{deleteRouteTarget.name}</strong>. Routes referenced by active or scheduled gigs cannot be deleted.
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E6E1]">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={deletingRoute}
+                onClick={() => setDeleteRouteTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                loading={deletingRoute}
+                onClick={() => void handleConfirmDeleteRoute()}
+              >
+                <Trash size={14} />
+                {deletingRoute ? "Deleting..." : "Confirm Delete"}
+              </Button>
+            </div>
+          </div>
         )}
       </Modal>
 
@@ -3266,6 +3476,20 @@ export function SupplierRoutesPage({ embedded, supplierId: overrideSupplierId }:
                       <Badge tone="neutral">{String(r.length_km || r.lengthKm || 0)} km</Badge>
                       <Button size="sm" variant="secondary" onClick={openEdit}>
                         Edit
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        aria-label={`Delete ${String(r.name || r.id)}`}
+                        onClick={() =>
+                          setDeleteRouteTarget({
+                            id: String(r.id || r.routeId || ""),
+                            name: String(r.name || r.id || "Route"),
+                          })
+                        }
+                      >
+                        <Trash size={14} />
+                        Delete
                       </Button>
                     </div>
                   </div>

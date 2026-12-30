@@ -133,6 +133,7 @@ fn fetch_gig_json(conn: &rusqlite::Connection, gig_id: &str) -> Result<serde_jso
 async fn handle_list_gigs(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> Result<impl IntoResponse, StatusCode> {
     let caller_role = headers.get("x-user-role").and_then(|h| h.to_str().ok()).unwrap_or("").trim();
     let caller_uid = headers.get("x-user-uid").and_then(|h| h.to_str().ok()).unwrap_or("").trim();
@@ -141,6 +142,10 @@ async fn handle_list_gigs(
         .or_else(|| headers.get("x-supplier-context"))
         .and_then(|h| h.to_str().ok())
         .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let query_supplier_id = query
+        .get("supplierId")
+        .map(|s| s.trim())
         .filter(|s| !s.is_empty());
     let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut stmt = conn.prepare("SELECT g.id, g.title, g.pickup_location, g.dropoff_location, g.status, g.driver_id, g.price, g.created_at, g.supplier_id, g.route_id, g.pamphlet_id, g.estimated_weight_kg, g.estimated_value_inr, g.checks_json, g.start_datetime, g.vehicle_number, g.driver_acknowledged_at, g.current_village_index, g.current_village_status, g.arriving_times_json, g.suspension_reason, g.support_hold_locked, g.completed_at, g.wholesale_order_cutoff_at, g.scheduled_at, g.suspended_by, g.suspended_by_role, g.started_at, r.stops_json FROM gigs g LEFT JOIN routes r ON r.route_id = g.route_id ORDER BY g.created_at DESC LIMIT 100")
@@ -193,7 +198,13 @@ async fn handle_list_gigs(
     }).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .filter_map(|r| r.ok())
     .filter(|g| match caller_role {
-        "support" => true,
+        "support" => {
+            if let Some(req_sup) = query_supplier_id {
+                g.get("supplierId").and_then(|v| v.as_str()) == Some(req_sup)
+            } else {
+                true
+            }
+        }
         "buyer" | "merchant" => matches!(
             g.get("status").and_then(|v| v.as_str()).unwrap_or(""),
             "scheduled" | "loading" | "running"
@@ -322,7 +333,7 @@ async fn handle_create_gig(
     let id = requested_id
         .clone()
         .unwrap_or_else(|| format!("gig_{}", Uuid::new_v4().simple()));
-    let title = payload.get("title").and_then(|v| v.as_str()).unwrap_or("Logistics Courier Delivery").to_string();
+    let title = payload.get("title").and_then(|v| v.as_str()).map(str::trim).unwrap_or("").to_string();
     let pickup = payload.get("pickupLocation").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let dropoff = payload.get("dropoffLocation").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let caller_role = headers.get("x-user-role").and_then(|h| h.to_str().ok()).unwrap_or("");
@@ -536,10 +547,27 @@ async fn handle_create_gig(
     Ok((StatusCode::CREATED, Json(json!({ "success": true, "gig": gig_doc }))))
 }
 
-async fn handle_list_routes(State(state): State<AppState>) -> Result<impl IntoResponse, StatusCode> {
+async fn handle_list_routes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let caller_role = headers.get("x-user-role").and_then(|h| h.to_str().ok()).unwrap_or("").trim();
+    let caller_uid = headers.get("x-user-uid").and_then(|h| h.to_str().ok()).unwrap_or("").trim();
+    let caller_supplier_id = headers
+        .get("x-supplier-id")
+        .or_else(|| headers.get("x-supplier-context"))
+        .and_then(|h| h.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let query_supplier_id = query
+        .get("supplierId")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+
     let conn = state.pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut stmt = conn
-        .prepare("SELECT route_id, supplier_id, name, hub_name, stops_json, status, created_at, updated_at FROM routes ORDER BY updated_at DESC LIMIT 100")
+        .prepare("SELECT route_id, supplier_id, name, hub_name, stops_json, status, created_at, updated_at FROM routes ORDER BY updated_at DESC LIMIT 200")
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let routes: Vec<serde_json::Value> = stmt
         .query_map([], |row| {
@@ -559,6 +587,27 @@ async fn handle_list_routes(State(state): State<AppState>) -> Result<impl IntoRe
         })
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .filter_map(|r| r.ok())
+        .filter(|r| match caller_role {
+            "support" => {
+                if let Some(req_sup) = query_supplier_id {
+                    r.get("supplierId").and_then(|v| v.as_str()) == Some(req_sup)
+                } else {
+                    true
+                }
+            }
+            "supplier" => {
+                let route_sup = r.get("supplierId").and_then(|v| v.as_str());
+                if let Some(sup_id) = caller_supplier_id {
+                    route_sup == Some(sup_id)
+                } else {
+                    !caller_uid.is_empty() && route_sup == Some(caller_uid)
+                }
+            }
+            "buyer" | "merchant" | "vehicle" => {
+                r.get("status").and_then(|v| v.as_str()).unwrap_or("active") != "inactive"
+            }
+            _ => false,
+        })
         .collect();
     Ok(Json(json!({ "success": true, "routes": routes })))
 }
@@ -1965,6 +2014,117 @@ async fn handle_deactivate_route(
     Ok(Json(json!({ "success": true, "routeId": route_id, "status": "inactive" })))
 }
 
+async fn handle_delete_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(route_id): Path<String>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let caller_role = headers.get("x-user-role").and_then(|h| h.to_str().ok()).unwrap_or("");
+    let caller_uid = headers.get("x-user-uid").and_then(|h| h.to_str().ok()).unwrap_or("");
+    let caller_supplier_id = headers
+        .get("x-supplier-id")
+        .and_then(|h| h.to_str().ok())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(caller_uid);
+
+    if !caller_role.is_empty() && !matches!(caller_role, "supplier" | "support") {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": { "code": "PERMISSION_DENIED", "message": "Only supplier or support may delete a route." } })),
+        ));
+    }
+
+    let conn = state.pool.get().map_err(|e| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } })))
+    })?;
+
+    let (owner_supplier_id, route_name): (Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT supplier_id, name FROM routes WHERE route_id = ?1",
+            rusqlite::params![route_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": { "code": "NOT_FOUND", "message": "Route not found." } })),
+            )
+        })?;
+
+    if caller_role == "supplier" && !caller_supplier_id.is_empty() {
+        if let Some(ref owner) = owner_supplier_id {
+            if !owner.is_empty() && owner != caller_supplier_id && owner != caller_uid {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": { "code": "PERMISSION_DENIED", "message": "You can only delete your own routes." } })),
+                ));
+            }
+        }
+    }
+
+    let active_gig_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM gigs WHERE route_id = ?1 AND status NOT IN ('cancelled', 'completed', 'inactive')",
+            rusqlite::params![route_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if active_gig_count > 0 {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": {
+                    "code": "FAILED_PRECONDITION",
+                    "message": "Cannot delete route while active or scheduled gigs reference it."
+                }
+            })),
+        ));
+    }
+
+    conn.execute("DELETE FROM routes WHERE route_id = ?1", rusqlite::params![route_id])
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": { "code": "DB_ERROR", "message": e.to_string() } }))))?;
+
+    let _ = insert_outbox_event(
+        &conn,
+        &OutboxEvent {
+            id: Uuid::new_v4().to_string(),
+            service: state.service_name.clone(),
+            aggregate_type: "Route".to_string(),
+            aggregate_id: route_id.clone(),
+            operation: "DELETE".to_string(),
+            payload: json!({}),
+            firestore_collection: "Routes".to_string(),
+            created_at: Utc::now(),
+            synced_at: None,
+        },
+    );
+    let _ = insert_outbox_event(
+        &conn,
+        &OutboxEvent {
+            id: Uuid::new_v4().to_string(),
+            service: state.service_name.clone(),
+            aggregate_type: "AuditLogEntry".to_string(),
+            aggregate_id: format!("aud_{}", Uuid::new_v4().simple()),
+            operation: "CREATE".to_string(),
+            payload: json!({
+                "actorUid": caller_uid,
+                "actorRole": caller_role,
+                "action": "DELETE_ROUTE",
+                "targetCollection": "Routes",
+                "targetId": route_id,
+                "routeName": route_name,
+                "createdAt": Utc::now().to_rfc3339(),
+            }),
+            firestore_collection: "AuditLogEntries".to_string(),
+            created_at: Utc::now(),
+            synced_at: None,
+        },
+    );
+    drop(conn);
+    let _ = state.outbox_worker.flush_batch().await;
+    Ok(Json(json!({ "success": true, "routeId": route_id, "deleted": true })))
+}
+
 async fn handle_stop_progress(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2447,7 +2607,7 @@ async fn handle_sync_trigger(State(state): State<AppState>) -> impl IntoResponse
 
 fn upsert_gig_from_firestore(conn: &rusqlite::Connection, doc_id: &str, item: &serde_json::Value) -> Result<(), rusqlite::Error> {
     let id = item.get("gigId").or_else(|| item.get("id")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(doc_id);
-    let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("Logistics Courier Delivery");
+    let title = item.get("title").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
     let pickup = item.get("pickupLocation").and_then(|v| v.as_str()).unwrap_or("Ongole Depot");
     let dropoff = item.get("dropoffLocation").and_then(|v| v.as_str()).unwrap_or("Peridepi Village");
     let status = item.get("status").and_then(|v| v.as_str()).unwrap_or("open");
@@ -2717,7 +2877,7 @@ async fn main() -> anyhow::Result<()> {
             if let Ok(conn) = hydrate_pool.get() {
                 for item in &items {
                     if let Some(id) = item.get("gigId").or_else(|| item.get("id")).and_then(|v| v.as_str()) {
-                        let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("Logistics Courier Delivery");
+                        let title = item.get("title").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
                         let pickup = item.get("pickupLocation").and_then(|v| v.as_str()).unwrap_or("Ongole Depot");
                         let dropoff = item.get("dropoffLocation").and_then(|v| v.as_str()).unwrap_or("Peridepi Village");
                         let status = item.get("status").and_then(|v| v.as_str()).unwrap_or("open");
@@ -2786,12 +2946,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/internal/reconcile", post(handle_reconcile))
         
         .route("/v1/routes", get(handle_list_routes).post(handle_create_route))
-        .route("/v1/routes/:route_id", put(handle_upsert_route).patch(handle_patch_route))
+        .route("/v1/routes/:route_id", put(handle_upsert_route).patch(handle_patch_route).delete(handle_delete_route))
         .route("/v1/routes/:route_id/deactivate", post(handle_deactivate_route))
         .route("/v1/gigs/schedules", get(handle_list_schedules).post(handle_create_schedule))
         .route("/v1/gigs/schedules/:schedule_id/generate", post(handle_generate_schedule_gigs))
         .route("/routes", get(handle_list_routes))
-        .route("/routes/:route_id", put(handle_upsert_route))
+        .route("/routes/:route_id", put(handle_upsert_route).delete(handle_delete_route))
         .route("/v1/gigs", get(handle_list_gigs).post(handle_create_gig))
         .route("/v1/gigs/:gig_id", patch(handle_update_gig).post(handle_gig_action).delete(handle_delete_gig))
         .route("/v1/gigs/:gig_id/acknowledge", post(handle_acknowledge_gig_alias))
