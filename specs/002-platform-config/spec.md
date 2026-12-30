@@ -2,6 +2,7 @@
 
 **Feature Directory**: `002-platform-config`
 **Created**: 2026-12-28
+**Last Refreshed**: 2026-12-30
 **Status**: Draft — Clarified (Ready for Plan)
 **Layer**: Layer 1 — Foundation
 **Constitution Baseline**: v2.2.0 (Web PWA Only, Mobile-Centric, Direct Firebase Persistence)
@@ -204,3 +205,4 @@ As an authorized **Support** agent, I want to search the official 19,312-entry I
   7. Gateway exposes `/v1/config/catalog` without auth for all HTTP verbs (should be `GET`-only) and routes `/v1/tax-profiles` to `finance-service` (unimplemented there).
   8. `docs/operations/pincode_hierarchy_integration_guide.md` references DuckDB/Parquet `/v1/config/postal/*`, which does not exist; app currently bundles `app/public/india-pincodes-index.json` (2.2 MB).
   9. `SupportPlansPage` currently mixes `014` plans/tariffs with `002` `TaxProfiles`, and `config-service` still co-hosts `014` handlers (`GET/PUT /v1/config/plans`, `/v1/entitlements`, `/v1/subscriptions/upgrade-requests`).
+  10. Additional verified drift (2026-12-30): `firestore.rules` still grants `allow write: if isSupport()` directly on `Countries`, `States`, `Districts`, `Hubs`, `Villages`, `SubscriptionPlans`, `PlanTariffs`, and `TaxProfiles` (bypassing backend validation and audit logging); `handle_upsert_category`/`handle_upsert_unit` default omitted `reason` to a generic string instead of requiring it.

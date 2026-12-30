@@ -2,6 +2,7 @@
 
 **Feature Directory**: `001-identity-access`
 **Created**: 2026-12-28
+**Last Refreshed**: 2026-12-30
 **Status**: Draft — Clarified (Ready for Plan)
 **Layer**: Layer 1 — Foundation
 **Constitution Baseline**: v2.2.0 (Web PWA Only, Mobile-Centric, Direct Firebase Persistence)
@@ -231,3 +232,4 @@ As an approved **Supplier**, I want to invite/register, view, update, and disass
   4. `ProfilePage` currently writes directly to Firestore instead of calling `/v1`.
   5. `identity-service` currently uses local SQLite for `user_profiles` and `otp_throttle`, writes raw phone numbers on non-bootstrap paths, fails open on App Check when unset, lacks `refreshToken` revocation on suspend, and omits `ensure_supplier_scope` on partner list/create.
   6. `identity-service` currently hosts out-of-domain routes (`/v1/shops`, `/v1/merchant/calendar`, `/v1/notifications/:id/read`) that should be relocated or cleanly decoupled.
+  7. Additional verified drift (2026-12-30): `app/src/shared/guard.tsx` blocks only `unauthorized` and `suspended` (not `pending` or `rejected`); `firebase-bridge/src/bridge.ts` defaults missing status to `'active'` (not `'approved'`) and village to `'vil_ongole_01'`, writes raw `phone_number`/`phone` onto `UserProfiles` inside `updateIdentityUser`, and allows `updateIdentityUser` to mutate `role`/`status` without caller auth beyond internal ingress; `app/src/state/session.tsx` falls back directly to Firestore `UserProfiles/{uid}` on bootstrap error and overlays Firestore fields over backend responses; `@logikchain/common/src/types.ts` uses `'driver'`/`'admin'` instead of `'vehicle'`.

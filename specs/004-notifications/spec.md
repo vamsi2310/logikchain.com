@@ -2,7 +2,7 @@
 
 **Feature Directory**: `004-notifications`
 **Created**: 2026-12-23
-**Last Refreshed**: 2026-12-28
+**Last Refreshed**: 2026-12-30
 **Status**: Draft — Clarified (Ready for Plan)
 **Layer**: Layer 1 — Foundation
 **Constitution Baseline**: v2.2.0 (Web PWA Only, Mobile-Centric, Direct Firebase Persistence)
@@ -196,3 +196,4 @@ As any authenticated user, I want to manage my personal notification preferences
   4. **Broken Web Push pipeline**: `registerWebPushToken` / `subscribeForegroundMessages` are unused, `firebase-messaging-sw.js` is absent, and `POST /v1/devices/token` vs `POST /v1/notifications/fcm-token` are unimplemented.
   5. **Navigation & i18n gaps**: `NotificationPreferences` and `SupportNotifications` have empty nav items and no menu links; notification pages do not use `useI18n()`. `NotificationsPage` (`/alerts`) does not call `/viewed` or `/clicked` or deep-link on tap.
   6. **Minor hygiene**: `social-connect-service/Cargo.toml` still declares unused `rusqlite`, `gateway` health reports `social_db`, and `tasks.md` T017 is inaccurately marked complete. `SupportNotifications` uses `rustApi` instead of `supportApi` (missing automatic `idempotencyKey`). `NotificationPreferences.updatedAt` writes RFC3339 string while `firestore.rules` expects `timestamp`.
+  7. **Additional verified drift (2026-12-30)**: `social-connect-service` uses `CorsLayer::permissive()`; `handle_list_notifications`/`handle_read_all`/`handle_preview_campaign`/`handle_toggle_channel` fetch via default bridge limit `100` and filter in memory (silent truncation beyond 100 docs); dispute privacy check in `social-connect-service` checks only `category == "dispute"` whereas `firestore.rules` checks `["dispute", "delivery_disputed"]`; `handle_update_preferences` defaults omitted booleans to `true` and omits locale validation; `handle_toggle_channel` accepts arbitrary `channel_id`, defaults `enabled` to `true`, and swallows audit errors (`let _ =`); `docker-compose.yml` still mounts `social-connect-service-sqlitedata:/data` despite Firestore-direct runtime; `handle_list_conversations` returns an empty stub (`[]`) and `POST /v1/social/conversations/:convId/messages` is unimplemented.

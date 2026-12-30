@@ -2,6 +2,7 @@
 
 **Feature Directory**: `003-audit-governance`
 **Created**: 2026-12-28
+**Last Refreshed**: 2026-12-30
 **Status**: Draft — Clarified (Ready for Plan)
 **Layer**: Layer 1 — Foundation
 **Constitution Baseline**: v2.2.0 (Web PWA Only, Mobile-Centric, Direct Firebase Persistence)
@@ -205,3 +206,4 @@ As a compliance operator, I want high-risk transaction velocity patterns (such a
   6. `SupportAuditPage` renders `log.actor_id` / `log.created_at` (snake_case) while API/Firestore return `actorId`/`actorUid` and `createdAt` (camelCase).
   7. `Disputes`, `VerifiedVPAs`, `AmlEvents`, `PlatformPolicies`, `PolicyConsents` lack Firestore security rules (default deny).
   8. `SupportUsersPage` currently fires best-effort client-side `POST /v1/governance/audit-logs` calls; `app/src/api/client.ts` does not mint `X-Correlation-Id`.
+  9. Additional verified drift (2026-12-30): `governance-service` uses `CorsLayer::permissive()`, deploys with `--max-instances=10` despite SQLite WAL storage, deletes local `audit_logs` rows missing from `"AuditLogs"` on reconcile and on inbound `removed` events, and hardcodes `vpas: [], amlEvents: []` in `handle_list_audit_logs`.
